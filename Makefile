@@ -133,6 +133,19 @@ dev-s1aip-client: ## One-time, for a stack created before S.1aip proposals: add 
 		echo "done: S.1aip can exchange a person token for an agent token on behalf of that person"' \
 		< deploy/docker-compose/keycloak-clients/audience-s1aip-mapper.json
 
+dev-s1apo-client: ## One-time, for a stack created before S.1apo: add the delivery hub's service account to Keycloak
+	$(COMPOSE) exec -T keycloak bash -c '\
+		set -e; $(KCADM_LOGIN); \
+		if [ -z "$$($$K get clients -r s2 -q clientId=s1apo-hub --fields id --format csv --noquotes)" ]; then \
+			$$K create clients -r s2 -f - >/dev/null; echo "created client s1apo-hub"; \
+		else cat >/dev/null; echo "client s1apo-hub already exists"; fi; \
+		$$K get roles/delivery-hub -r s2 >/dev/null 2>&1 || $$K create roles -r s2 -s name=delivery-hub \
+			-s "description=The S.1apo delivery hub; held by its service account only" >/dev/null; \
+		$$K add-roles -r s2 --uusername service-account-s1apo-hub \
+			--rolename operator --rolename viewer --rolename delivery-hub; \
+		echo "done: the S.1apo hub reads and reports as service-account-s1apo-hub"' \
+		< deploy/docker-compose/keycloak-clients/s1apo-hub.json
+
 agent-once: ## Run the agent once: read the triage queues, investigate, propose (needs Ollama on this Mac)
 	@$(COMPOSE) --profile agents build --quiet agent
 	@$(COMPOSE) --profile agents run --rm --no-deps agent python -m s2_agents once $(ARGS)

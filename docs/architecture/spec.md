@@ -1,6 +1,6 @@
 # Samanvaya 2 (S2): product specification
 
-> Converted from `Samanvaya_2_Enterprise_Ontology_Platform_Spec.docx`. This is the product specification as written. For what is implemented, see [overview.md](overview.md). Two components named here were replaced for the reasons given in the decision records: MinIO ([ADR 0002](adr/0002-object-store.md)) and EMQX ([ADR 0003](adr/0003-mqtt-broker.md)).
+> Converted from `Samanvaya_2_Enterprise_Ontology_Platform_Spec.docx`. This is the product specification as written. For what is implemented, see [overview.md](overview.md). Two components named here were replaced for the reasons given in the decision records: MinIO ([ADR 0002](adr/0002-object-store.md)) and EMQX ([ADR 0003](adr/0003-mqtt-broker.md)). Comparisons with named commercial products were removed on 2026-11-29: Samanvaya describes each capability by what it does, and is for civilian use only ([the rule](https://github.com/veerendra-saraswathi/S1.a#civilian-use)).
 
 *Technical Architecture & Product Specification — Civilian Enterprise Data Fabric, Operational Ontology, and Autonomous Fleet Digital Twin*
 
@@ -12,7 +12,7 @@
 
 Samanvaya 2 (S2) is an open, cloud-native Enterprise Data Operating System and Operational Digital Twin platform designed for civilian industrial enterprises. While Samanvaya 0.5 and Samanvaya 1 orchestrate real-time field telemetry and edge autonomy across commercial UAVs, UGVs, and IoT sensors, Samanvaya 2 transforms raw operational streams and fragmented enterprise IT/OT records into a unified, semantically typed **Enterprise Operational Ontology**.
 
-Comparable in architectural philosophy to modern enterprise data platforms (such as Palantir Foundry), S2 bridges the gap between physical field robotics, enterprise ERP/CMMS/SCADA systems, and human/AI decision-making—enabling industrial operators to model physical assets as living software objects, simulate operational scenarios, execute closed-loop automated workflows, and audit every action with full data lineage.
+S2 bridges the gap between physical field robotics, enterprise ERP/CMMS/SCADA systems, and human/AI decision-making—enabling industrial operators to model physical assets as living software objects, simulate operational scenarios, execute closed-loop automated workflows, and audit every action with full data lineage.
 
 # 2. Core Architectural Pillars (7-Layer Enterprise Stack)
 
@@ -50,7 +50,7 @@ Comparable in architectural philosophy to modern enterprise data platforms (such
 
 -   **What-If Scenario & Digital Twin Simulation:** Sandboxed simulation engine allowing planners to test fleet dispatch schedules, weather disruptions, predictive maintenance windows, and supply-chain bottlenecks against a live clone of the Enterprise Ontology.
 
--   **Governed Enterprise AI Agents (AIP-Equivalent):** Tool-calling LLM/agent workflows grounded strictly in the Ontology---enforcing RBAC permissions so AI assistants can query fleet health, draft inspection summaries, and propose governed Actions with human-in-the-loop approval.
+-   **Governed Enterprise AI Agents:** Tool-calling LLM/agent workflows grounded strictly in the Ontology---enforcing RBAC permissions so AI assistants can query fleet health, draft inspection summaries, and propose governed Actions with human-in-the-loop approval.
 
 ## 2.6 Low-Code Operational Application Builder (\"Workshop\")
 

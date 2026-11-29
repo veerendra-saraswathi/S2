@@ -6,21 +6,19 @@
 
 [![CI](https://github.com/veerendra-saraswathi/S2/actions/workflows/ci.yml/badge.svg)](https://github.com/veerendra-saraswathi/S2/actions/workflows/ci.yml)
 ![Licence](https://img.shields.io/badge/licence-Apache--2.0-2ea44f)
-![Status](https://img.shields.io/badge/status-Phase%202%20of%204%20in%20progress-f59e0b)
+![Status](https://img.shields.io/badge/status-Phases%203%20and%204%20in%20progress-f59e0b)
 ![Python](https://img.shields.io/badge/python-3.13-3776ab?logo=python&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20%2B%20PostGIS-336791?logo=postgresql&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Apache%20Kafka-KRaft-231f20?logo=apachekafka&logoColor=white)
 ![OPA](https://img.shields.io/badge/policy-Open%20Policy%20Agent-7d9199)
 
-[What it is](#what-it-is) · [Architecture](#architecture) · [Terminology](#terminology) · [Tech stack](#tech-stack) · [Quick start](#quick-start) · [Roadmap](#roadmap)
+[What it is](#what-it-is) · [Civilian use](#civilian-use) · [Features](#features) · [Architecture](#architecture) · [Measured](#measured) · [Samanvaya family](#the-samanvaya-family) · [Quick start](#quick-start) · [Roadmap](#roadmap)
 
 </div>
 
 ## What it is
 
 Industrial operators hold their picture of the world in pieces: drone and robot telemetry in one place, asset records in an ERP, work orders in a CMMS, measurements in SCADA, maps in a GIS. S2 joins those pieces into one typed model of the business, called an **ontology**, that people and software can query, act on and audit.
-
-It is built for civilian commercial work: utility grid inspection, smart manufacturing and warehouse logistics, civil infrastructure monitoring, precision agriculture.
 
 ```mermaid
 flowchart LR
@@ -60,8 +58,6 @@ flowchart LR
     classDef use fill:#15803d,stroke:#14532d,color:#ffffff
 ```
 
-Samanvaya 0.5 and 1 run the fleet itself: field telemetry and edge autonomy for commercial UAVs and UGVs. S2 sits above them. The telemetry contract, [v1](contracts/telemetry/v1/README.md), is frozen: a JSON Schema and conformance cases that S2 and its producers are tested against. It is S2's own and has not yet been aligned with Samanvaya 0.5; if 0.5 does not adopt it, the difference becomes v2.
-
 Three ideas carry the design:
 
 | | Idea | What it means in practice |
@@ -70,25 +66,94 @@ Three ideas carry the design:
 | 🛡️ | **Every change is a governed action** | Nobody edits state directly. A change is a named action with validated parameters, a policy decision, and where required a second person's approval. |
 | 🔗 | **Everything is on the record** | Each action, approval and denial is written to an append-only, hash-chained audit log that can be re-verified at any time. |
 
+## Civilian use
+
+S2 is built for civilian commercial work only:
+
+- **Energy and utilities:** inspection of lines, substations and wind turbines
+- **Civil infrastructure:** bridges, tunnels, highways, solar farms
+- **Manufacturing and warehouse logistics**
+- **Precision agriculture and forestry**
+- **Survey, search and rescue, and disaster response**
+
+S2 does not build, and will not accept changes that add:
+
+- targeting, tracking or surveillance of people
+- weapons or payload release
+- electronic attack
+- any path from S2 or an AI agent into a vehicle's control loop
+
+The full rule, shared by every Samanvaya repository, is in [S1.a's Civilian use section](https://github.com/veerendra-saraswathi/S1.a#civilian-use).
+
+## Features
+
+### Ontology
+- **Object, link and action types**, defined as code in YAML **packs** and applied through the API. Applying is idempotent: a removed property is deprecated rather than dropped, and a change that would reinterpret stored data is refused.
+- **Typed properties:** text, numbers, dates, JSON, a map point or shape (PostGIS), a media reference, or a **time-series** bound to a metric in TimescaleDB.
+- **Links in both directions.** For example, `inspects` / `inspectedBy`, with cardinality.
+- **Shipped packs:**
+  - [`core-fleet`](ontologies/core-fleet/pack.yaml): `CommercialDrone`, `GroundRobot`, `InspectionMission`, `WorkOrder`, four actions and three triage rules
+  - [`energy-grid`](ontologies/energy-grid/pack.yaml): `Substation`, `WindTurbine`
+  - S1.a's `drone-engineering` pack adds requirements, builds, test runs and anomalies on top.
+
+### Governed actions, approvals and audit
+- **One path for every change.** A request's parameters are checked against a JSON Schema. One OPA decision then covers both who may act and whether the object's state allows it. Edits, queued write-backs and the audit entry commit in one transaction.
+- **Fail closed.** If OPA is unreachable, or returns anything but a clean allow, nothing runs.
+- **Four-eyes approval.** An action can require a second person. Approving it re-runs the policy against current state, and requesters cannot approve their own requests.
+- **Policies see more than the target.** An action's `policy_context` loads the objects its parameters name, so a policy can check, say, the test run a build step cites.
+- **Audit chain.** An append-only, per-tenant hash chain of every request, approval, refusal and execution. `GET /v1/audit/verify` re-walks it.
+
+### Access control and tenancy
+- **Sign-in through Keycloak (OIDC).** Tokens are verified by signature, issuer, audience and expiry. Realm roles gate the admin endpoints.
+- **Tenant isolation** through PostgreSQL row-level security on every ontology row. The engine refuses to run as a role that could bypass it.
+- **Security markings on reads.** A property, series, link or audit entry marked `internal` does not exist for anyone not cleared for it ([ADR 0010](docs/architecture/adr/0010-markings-on-reads.md)).
+
+### Telemetry
+- **MQTT → Kafka → TimescaleDB.** Readings are keyed by tenant, object type, primary key and metric, so ingestion never waits on the ontology.
+- **Telemetry contract v1**, frozen: a JSON Schema plus 68 conformance cases ([contracts/telemetry/v1](contracts/telemetry/v1/README.md)). The bridge is strict, so anything off-contract goes to `s2.telemetry.dlq` instead of being stored.
+- **A hardened broker.** Every listener requires a login and enforces a per-user topic ACL. Gateways connect over TLS on 8883, and plain 1883 is bound to localhost.
+- **Scales out.** `s2.telemetry.raw` has 4 partitions, read by two sinks. Each sink writes a batch as one `unnest` insert per table, with at most 0.1 s of batch wait. Inserts are idempotent, so replays are harmless.
+
+### Write-back to enterprise systems
+- **Outbox and executor.** Write-backs are queued in the same transaction as the change. The `action-executor` then delivers them at least once, with leased claims, retries with backoff and dead letters.
+- **Connectors:** `http`, `log`, IBM Maximo and SAP PM. Maximo and SAP PM are tested against API fakes, not yet against real systems.
+
+### Lakehouse
+- **Iceberg datasets** on S3-compatible storage (SeaweedFS), with **branches** that can be previewed and promoted.
+- **Sync into objects** through the API, with per-value provenance in the audit log, and **lineage** in Dagster.
+
+### Workshop
+The operator workspace at <http://localhost:5173> ([its README](apps/workshop-ui/README.md)) has these views:
+- the ontology explorer and object pages, with live series, links and history
+- **triage** queues from the packs' rules, a **map** of the fleet, an **approvals** queue and the **audit** log
+- **Traceability:**
+  - a build's gate journey: `BUILT` → `SIM_PASSED` → `BENCH_PASSED` → `CLEARED_FOR_FLIGHT`, with the run that earned each step, flagging any step the evidence no longer supports
+  - each requirement with the builds that implement it and the runs that verify it
+
+### Governed AI agents
+- **An agent on a local model** (Ollama) works the triage queues and **proposes** actions with a rationale ([ADR 0015](docs/architecture/adr/0015-governed-agents.md)).
+- **Agents cannot commit a change.** An action open to agents must require approval, and neither the agent nor the person it acts for may approve the proposal. This is enforced at definition time, in policy and by a database constraint.
+
 ## Status
 
-Phase 3 of 4 is under way. Phases 1 and 2 are done. Phase 1 (foundation and ontology kernel): one vertical slice works end to end and has been run on a real Docker stack: telemetry in, objects and links out, a policy-checked action with two-person approval, and a verified audit chain. Phase 2 has delivered the action executor, which delivers the write-backs those actions queue, read-side access control from security markings, and the lakehouse: Iceberg datasets with branches, synced into objects with per-value provenance.
+Phases 1 and 2 are done; 3 and 4 are in progress.
 
 | Area | State |
 |---|---|
-| Ontology engine: registry, objects, links, governed actions, audit chain | 🟢 Built and tested |
-| Ingestion: MQTT bridge, Kafka log, TimescaleDB sink, telemetry simulator | 🟢 Built and tested |
+| Ontology engine: registry, objects, links, governed actions, `policy_context`, audit chain | 🟢 Built and tested |
+| Ingestion: strict MQTT bridge on contract v1, Kafka (4 partitions), two TimescaleDB sinks, telemetry simulator | 🟢 Built, tested, and soaked for an hour at 100 drones |
+| MQTT broker: logins, topic ACLs, TLS for gateways | 🟢 Built and tested against real gateways |
 | Policies (OPA / Rego) for actions, with four-eyes approval | 🟢 Built and tested |
-| Local stack (Docker Compose) | 🟢 Boots and runs the slice on Docker Desktop for macOS |
+| Read-side access control (markings) | 🟢 Enforced on the Compose stack for objects, links, series and audit entries |
+| Action executor (write-back delivery) | 🟢 Delivering on the Compose stack. Maximo and SAP PM adapters tested against fakes only |
+| Lakehouse: Iceberg, branches, sync into objects, Dagster lineage | 🟢 Run on the Compose stack. No dbt or incremental sync yet |
+| Workshop UI | 🟢 Clicked through against the real engine, including the traceability views. Polls rather than streaming; no timeline or 3D view yet |
+| Local stack (Docker Compose) | 🟢 Runs on Docker Desktop for macOS |
+| Governed AI agents | 🟡 Tested with a scripted model; not yet run against a real model on the stack |
 | Helm chart (ontology engine only) | 🟡 Written, not yet linted or installed |
-| Workshop UI | 🟡 Built and tested, and clicked through in a browser against the real engine: ontology explorer, objects with live series, triage queues, map, actions, approvals, audit. Run on the Compose stack with Keycloak sign-in (Phase 3) |
-| Action executor (write-back delivery) | 🟢 Built, tested, and delivering on the Compose stack: leased claims, retry with backoff, dead letters, audit, own DB role, `http`, `log`, IBM Maximo and SAP PM connectors. The Maximo and SAP adapters are tested against API fakes, not yet a real system (Phase 2) |
-| Read-side access control (markings) | 🟢 Built, tested, and enforced on the Compose stack: objects, links, series and audit entries filtered by `marking:` roles (Phase 2) |
-| Lakehouse: Iceberg datasets, branches, sync into objects, Dagster lineage | 🟢 Built, tested, and run on the Compose stack: sync, idempotent re-sync, branch preview and promote, provenance in the audit log. Bounded deletes and the service account are not yet run there. No dbt or incremental sync yet (Phase 2) |
-| Governed AI agents | 🟡 Built and tested with a scripted model: works triage queues on local Ollama and proposes actions with a rationale for people to approve. Not yet run against a real model on the stack (Phase 4) |
-| Predictive models and what-if simulation | ⚪ Not started (Phase 4) |
+| Predictive models and what-if simulation | ⚪ Not started |
 
-What was and was not verified, and how, is recorded in [docs/scaffold-verification.md](docs/scaffold-verification.md).
+What was verified, and how, is recorded in [docs/scaffold-verification.md](docs/scaffold-verification.md).
 
 ## Architecture
 
@@ -96,33 +161,36 @@ The [specification](docs/architecture/spec.md) describes seven layers. This is w
 
 | # | Layer | In this repository | State |
 |---|---|---|---|
-| 1 | Ingestion and connector fabric | `services/ingestion-connectors` | 🟢 MQTT telemetry path. CDC, batch and ERP connectors come in Phase 2 |
-| 2 | Lakehouse and lineage | `services/pipeline-orchestrator` | 🟡 Iceberg datasets and branches, sync into objects with provenance, Dagster lineage |
-| 3 | Operational ontology | `services/ontology-engine`, `ontologies/` | 🟢 Object types, properties, links, actions, instances |
+| 1 | Ingestion and connector fabric | `services/ingestion-connectors`, `contracts/` | 🟢 MQTT telemetry path on contract v1. CDC and batch ingestion not yet |
+| 2 | Lakehouse and lineage | `services/pipeline-orchestrator` | 🟢 Iceberg datasets and branches, sync with provenance, Dagster lineage. No dbt yet |
+| 3 | Operational ontology | `services/ontology-engine`, `ontologies/` | 🟢 Object types, properties, links, actions, instances, triage rules |
 | 4 | Time-series, geospatial, media | TimescaleDB and PostGIS, read through the engine | 🟡 Time-series and one geometry per object. Media indexing later |
-| 5 | AI, simulation, governed agents | `services/agent-runtime`, `services/ai-simulation` | 🟡 Governed agents (propose only, with rationale). Models and simulation later |
-| 6 | Workshop application builder | `apps/workshop-ui` | 🟡 Shell |
-| 7 | Security, access control, audit | `packages/s2-common`, `policies/`, engine | 🟡 Login, roles, policy on actions, tenant isolation and audit chain. [Known gaps](docs/architecture/overview.md#security-model-and-known-gaps) |
+| 5 | AI, simulation, governed agents | `services/agent-runtime`, `services/ai-simulation` | 🟡 Governed agents (propose only). Models and simulation later |
+| 6 | Workshop application builder | `apps/workshop-ui` | 🟡 A fixed set of views, built and in use. Composable dashboards not yet |
+| 7 | Security, access control, audit | `packages/s2-common`, `policies/`, engine, broker | 🟡 OIDC, roles, policy on actions, tenant isolation, markings, audit chain, broker ACLs and TLS. [Known gaps](docs/architecture/overview.md#security-model-and-known-gaps) |
 
 ### What runs today
 
-Two paths meet at the ontology engine. Telemetry flows in from the field and lands in TimescaleDB. People and software act through the engine, which is the only writer of ontology state.
+Two paths meet at the ontology engine. Telemetry flows in from the field and lands in TimescaleDB. People, pipelines and agents act through the engine, which is the only writer of ontology state.
 
 ```mermaid
 flowchart LR
-    sim["telemetry-sim"]:::ingest -->|MQTT| mqtt[("Mosquitto")]:::ingest
-    mqtt --> bridge["mqtt-bridge"]:::ingest
-    bridge -->|"s2.telemetry.raw"| kafka[("Kafka")]:::ingest
-    kafka --> sink["timeseries-sink"]:::ingest
+    gw["field gateways<br/>(S1.a) or telemetry-sim"]:::ingest -->|"MQTT, TLS 8883"| mqtt[("Mosquitto<br/>logins + ACL")]:::ingest
+    mqtt --> bridge["mqtt-bridge<br/>contract v1, strict"]:::ingest
+    bridge -->|"s2.telemetry.raw<br/>4 partitions"| kafka[("Kafka")]:::ingest
+    bridge -.->|"off-contract"| dlq[("s2.telemetry.dlq")]:::ingest
+    kafka --> sink["timeseries-sink ×2"]:::ingest
     sink --> tsdb[("TimescaleDB")]:::store
 
-    user(["Operator"]):::use -->|"log in"| kc["Keycloak"]:::gov
+    user(["Operator, in the Workshop"]):::use -->|"sign in"| kc["Keycloak"]:::gov
     user -->|"REST + token"| engine["ontology-engine"]:::core
+    agent["agent-runtime<br/>local model"]:::use -->|"proposals"| engine
+    pipe["pipelines<br/>Iceberg + Dagster"]:::ingest -->|"sync with provenance"| engine
     engine -->|"allow or deny"| opa["OPA"]:::gov
     engine -->|"ontology, audit, outbox"| pg[("PostgreSQL + PostGIS")]:::store
     engine -->|"time-series reads"| tsdb
     pg -->|"outbox"| exec["action-executor"]:::ingest
-    exec -->|"write-backs"| ext(["ERP, CMMS, fleet"]):::planned
+    exec -->|"write-backs"| ext(["ERP, CMMS"]):::planned
 
     classDef ingest fill:#0891b2,stroke:#155e75,color:#ffffff
     classDef core fill:#2563eb,stroke:#1e3a8a,color:#ffffff
@@ -132,7 +200,13 @@ flowchart LR
     classDef planned fill:#94a3b8,stroke:#475569,color:#0f172a,stroke-dasharray: 5 5
 ```
 
-Colour key: teal is ingestion, blue is the ontology engine, amber is identity and policy, violet is storage, green is a person, grey dashed is planned.
+Colour key:
+- teal: ingestion and delivery
+- blue: the ontology engine
+- amber: identity and policy
+- violet: storage
+- green: people and agents
+- grey dashed: external systems, reached through fakes so far
 
 ### What happens when someone requests an action
 
@@ -146,7 +220,7 @@ sequenceDiagram
 
     C->>E: POST /v1/actions/groundDrone/apply
     E->>E: Validate parameters (JSON Schema)
-    E->>D: Read the target object
+    E->>D: Read the target and its policy_context objects
     E->>O: May this actor do this, to this object, now?
     alt Denied
         rect rgba(220, 38, 38, 0.12)
@@ -166,13 +240,29 @@ sequenceDiagram
     end
 ```
 
-- **One transaction.** The edits, the queued write-backs and the audit entry commit together or not at all.
-- **One policy decision.** "May this person do it" and "may it be done to this object now" are the same OPA query, and its decision id is stored with the audit entry.
-- **Fail closed.** If OPA is unreachable or returns anything other than a clean allow, nothing executes.
-- **Approval is decided again.** A pending action is re-evaluated when approved, against the current state, and the requester cannot approve their own request.
-- **Agents propose.** An action open to AI agents must require human approval.
+More detail is in the [architecture overview](docs/architecture/overview.md) and the [decision records](docs/architecture/adr/README.md) (ADRs 0001–0015).
 
-More detail is in the [architecture overview](docs/architecture/overview.md) and the [decision records](docs/architecture/adr/README.md).
+## Measured
+
+All of these were measured on one Mac with Docker Desktop, driven by S1.a's gateway and tools. Method and conditions are in [S1.a's benchmarks](https://github.com/veerendra-saraswathi/S1.a/blob/main/docs/benchmarks.md).
+
+| What | Result |
+|---|---|
+| End-to-end latency, gateway to stored row, at 10 Hz per drone, quiet host | p95 146, 175, 246 and 293 ms at 3, 10, 50 and 100 drones, against a 500 ms target |
+| Sink throughput, before and after one `unnest` insert per table | 864 → 398 ms for a 9,000-row batch (10.4k → 22.6k rows/s) |
+| One hour at 100 drones, over TLS, 4 partitions, two sinks | 3,511,364 messages delivered and all stored, none dead-lettered, memory flat. Every minute of the second half was inside 500 ms. The first half was not, because the host stalled, so the timing result is inconclusive |
+| A real autopilot through the strict bridge | One ArduCopter SITL sortie: 1,565 messages published, delivered and stored, none dead-lettered |
+| Broker access control | Wrong password, no login and an untrusted certificate refused; messages to another tenant's topic dropped, none stored |
+
+## The Samanvaya family
+
+| Repository | Role | How it meets S2 |
+|---|---|---|
+| Samanvaya 0.5 | Operates a mixed fleet from one screen | Not yet aligned with telemetry contract v1. A difference becomes v2 |
+| [S1.a](https://github.com/veerendra-saraswathi/S1.a) | Records what was required, built, tested and flown | Publishes telemetry on contract v1 (it holds a pinned copy and checks it on every push), applies the `drone-engineering` pack, and submits bench and build records through governed actions |
+| S2 (this repository) | The ontology, governance and data platform | — |
+| [S.1apo](https://github.com/veerendra-saraswathi/S.1apo) | Delivers signed releases to every node, including air-gapped ones | Deploys S2. Its S2 integration (a delivery pack and policy, and an approval for each rollout) is on a branch, not yet merged |
+| [S.1aip](https://github.com/veerendra-saraswathi/S.1aip) | The governed AI layer | Planned: agents that act only through S2's actions and approvals |
 
 ## Terminology
 
@@ -218,7 +308,7 @@ flowchart LR
 | API and domain logic | Python 3.13, FastAPI, Pydantic, SQLAlchemy 2, Alembic | The ontology engine and its database migrations |
 | Ontology store | PostgreSQL 18 with PostGIS | Definitions, objects (JSONB), links, geometry, audit log, outbox |
 | Time-series | TimescaleDB | Telemetry readings and positions |
-| Field messaging | MQTT (Eclipse Mosquitto locally) | Telemetry from vehicles and sensors |
+| Field messaging | MQTT (Eclipse Mosquitto) | Telemetry from vehicles and sensors, with logins, topic ACLs and TLS |
 | Event log | Apache Kafka (KRaft, no ZooKeeper) | Durable, replayable log between ingestion and storage |
 | Identity | Keycloak (OpenID Connect) | Login, tokens, roles, tenant claim |
 | Policy | Open Policy Agent, Rego | Allow or deny on every action |
@@ -227,6 +317,7 @@ flowchart LR
 | Packaging and tooling | uv workspace, pnpm, Ruff, pytest | One monorepo for services, packages and the UI |
 | Deployment | Docker Compose (local), Helm (Kubernetes) | Local stack today; chart for the engine |
 | Lakehouse | Apache Iceberg (PyIceberg, SQL catalog in PostgreSQL), Dagster | Versioned datasets, branches, sync and lineage |
+| Contracts | JSON Schema 2020-12 | Telemetry contract v1, tested in S2 and in every producer |
 | Continuous integration | GitHub Actions | Lint, tests, policy tests |
 
 Planned for later phases, per the specification: dbt (Phase 2), CesiumJS 3D views (Phase 3), MLflow and simulation (Phase 4).
@@ -298,16 +389,18 @@ Interactive API documentation: <http://localhost:8000/docs>. Keycloak console: <
 ```
 services/
   ontology-engine/        FastAPI: registry, objects, actions, audit; Alembic migrations
-  ingestion-connectors/   mqtt-bridge (MQTT -> Kafka), timeseries-sink (Kafka -> TimescaleDB)
-  action-executor/        outbox relay; http and log connectors              (Phase 2, in progress)
-  pipeline-orchestrator/  Iceberg datasets, branches, sync into objects, Dagster (Phase 2)
+  ingestion-connectors/   mqtt-bridge (MQTT -> Kafka, contract v1), timeseries-sink (Kafka -> TimescaleDB)
+  action-executor/        outbox relay; http, log, Maximo and SAP PM connectors
+  pipeline-orchestrator/  Iceberg datasets, branches, sync into objects, Dagster
   agent-runtime/          governed agent on local Ollama: proposes from triage (Phase 4)
   ai-simulation/          stub: model bindings, what-if simulation            (Phase 4)
 packages/
   s2-common/              settings, OIDC token verification, OPA client, logging
 apps/
-  workshop-ui/            the Workshop: explorer, map, series, actions, approvals (Phase 3, in progress)
+  workshop-ui/            the Workshop: explorer, triage, map, approvals, audit, traceability
 ontologies/               ontology-as-code packs (YAML): core-fleet, energy-grid
+contracts/
+  telemetry/v1/           frozen telemetry contract: JSON Schema and conformance cases
 policies/                 OPA policies and their tests
 tools/
   telemetry-sim/          synthetic UAV / UGV telemetry publisher
@@ -351,7 +444,8 @@ flowchart LR
 
 - **Phase 1 (done):** monorepo, local stack, ontology registry, telemetry path, governed actions, audit chain.
 - **Phase 2 (done but dbt):** the action executor delivers queued write-backs (built, with Maximo and SAP PM adapters); the lakehouse with dataset branching and lineage (built; dbt and incremental sync to come); access control on reads (built).
-- **Phase 3 (in progress, paused for Phase 4):** the Workshop UI. Built: ontology explorer, objects with live series, triage queues from rules in packs, map, actions, approval queue, audit log. Still to do: live updates instead of polling, timeline view across objects, the 3D view (CesiumJS).
+- **Phase 3 (in progress, paused for Phase 4):** the Workshop UI. Built: ontology explorer, objects with live series, triage queues from rules in packs, map, actions, approval queue, audit log, and traceability views for builds and requirements. Still to do: live updates instead of polling, timeline view across objects, the 3D view (CesiumJS).
+- **Hardening, alongside the phases (done):** telemetry contract v1 frozen with a strict bridge, broker logins, ACLs and TLS, 4 telemetry partitions with two sinks, and `policy_context` for gate policies.
 - **Phase 4 (in progress):** built: governed AI agents that propose from triage queues on a local model. Next: predictive models bound to object types, what-if simulation, external anchoring of the audit chain.
 
 ## Security notes for the local stack

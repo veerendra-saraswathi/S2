@@ -6,12 +6,12 @@ This document describes what exists in the repository today and how it maps to t
 
 | Spec layer | Where it lives | State |
 |---|---|---|
-| 2.1 Ingestion and connector fabric | `services/ingestion-connectors` | MQTT telemetry path built. CDC, batch and ERP connectors: Phase 2 |
+| 2.1 Ingestion and connector fabric | `services/ingestion-connectors`, `contracts/` | MQTT telemetry path built, on telemetry contract v1. ERP and CMMS write-back through the action executor. CDC and batch ingestion: not yet |
 | 2.2 Lakehouse and lineage | `services/pipeline-orchestrator`, object store in the stack | Iceberg datasets (SQL catalog, files on SeaweedFS), branches, sync into objects through the API with provenance, Dagster lineage ([ADR 0011](adr/0011-lakehouse-catalog-and-sync.md)) |
 | 2.3 Operational ontology | `services/ontology-engine`, `ontologies/` | Built: object types, properties, links, actions, instances |
 | 2.4 Time-series, geospatial, media | TimescaleDB + PostGIS, read through the engine | Time-series and one geometry per object built. Media indexing: later |
 | 2.5 AI, simulation, governed agents | `services/agent-runtime`, `services/ai-simulation` | Governed agents built ([ADR 0015](adr/0015-governed-agents.md)); models and simulation not yet |
-| 2.6 Workshop application builder | `apps/workshop-ui` | Shell |
+| 2.6 Workshop application builder | `apps/workshop-ui` | A fixed set of views built: explorer, objects, triage, map, approvals, audit, build and requirement traceability ([ADR 0013](adr/0013-workshop-ui.md)). Composable dashboards: not yet |
 | 2.7 Security, access control, audit | `packages/s2-common`, `policies/`, engine | OIDC, role checks, OPA on actions, tenant RLS, audit chain built. See gaps below |
 
 ## The Phase 1 vertical slice
@@ -88,6 +88,8 @@ Points worth knowing:
 
 Readings are keyed by the natural key `(tenant, object type, primary key, metric)`, not by an ontology id. Ingestion therefore never calls the ontology, and telemetry may arrive before its object is registered. Kafka sits between the MQTT bridge and every store so that data can be replayed and reprocessed; the sink's inserts are idempotent, so replays are harmless ([ADR 0008](adr/0008-telemetry-path.md)).
 
+`s2.telemetry.raw` has 4 partitions, read by two sinks; each writes a batch as one `unnest` insert per table. The bridge is strict: a message that breaks the contract goes to `s2.telemetry.dlq` and is not stored.
+
 The telemetry contract is [v1](../../contracts/telemetry/v1/README.md), frozen: JSON Schema for the topic and payload, and conformance cases. `services/ingestion-connectors/src/s2_ingest/contracts.py` implements it and is tested against those cases. It was written before the real Samanvaya 0.5 topics and payloads were available; a difference from them becomes v2, not an edit to v1.
 
 ## Security model and known gaps
@@ -105,10 +107,10 @@ What is not, yet:
 - **Telemetry isolation.** The telemetry tables have no row-level security; the engine filters by tenant in its queries, and in the local stack connects as a superuser.
 - **Audit anchoring.** The chain shows edits, reordering and gaps. It cannot show that the newest entries were removed unless its head hash is also kept outside the database. That is planned with the Phase 4 hardening.
 - **Read auditing.** Mutations and denials are audited; queries are not.
-- **Transport security and secrets** are out of scope for the local stack.
+- **Transport security and secrets.** The MQTT broker requires logins, enforces per-user topic ACLs and takes gateways over TLS on 8883. The rest of the local stack (Kafka, PostgreSQL, Keycloak) uses plaintext and default passwords.
 
 ## Roadmap, as it applies to this repository
 
-- **Phase 2** (in progress): `action-executor` delivers the outbox ([ADR 0009](adr/0009-action-executor.md); built, with HTTP, log, Maximo and SAP PM connectors, [ADR 0012](adr/0012-cmms-adapters-and-sync-identity.md)); `pipeline-orchestrator` brings the Iceberg lakehouse, dataset branching and lineage (built, [ADR 0011](adr/0011-lakehouse-catalog-and-sync.md), [ADR 0012](adr/0012-cmms-adapters-and-sync-identity.md); dbt and incremental sync not yet); read-side access control from markings (built, [ADR 0010](adr/0010-markings-on-reads.md)).
-- **Phase 3** (in progress): the Workshop UI ([ADR 0013](adr/0013-workshop-ui.md)). Built: ontology explorer, objects with live series, triage queues ([ADR 0014](adr/0014-triage-rules.md)), map, actions, approval queue, audit log. Still to do (paused for Phase 4): live updates, timeline view, 3D.
+- **Phase 2** (done but dbt): `action-executor` delivers the outbox ([ADR 0009](adr/0009-action-executor.md); built, with HTTP, log, Maximo and SAP PM connectors, [ADR 0012](adr/0012-cmms-adapters-and-sync-identity.md)); `pipeline-orchestrator` brings the Iceberg lakehouse, dataset branching and lineage (built, [ADR 0011](adr/0011-lakehouse-catalog-and-sync.md), [ADR 0012](adr/0012-cmms-adapters-and-sync-identity.md); dbt and incremental sync not yet); read-side access control from markings (built, [ADR 0010](adr/0010-markings-on-reads.md)).
+- **Phase 3** (in progress): the Workshop UI ([ADR 0013](adr/0013-workshop-ui.md)). Built: ontology explorer, objects with live series, triage queues ([ADR 0014](adr/0014-triage-rules.md)), map, actions, approval queue, audit log, build and requirement traceability. Still to do (paused for Phase 4): live updates, timeline view, 3D.
 - **Phase 4** (in progress): governed agents built ([ADR 0015](adr/0015-governed-agents.md)). Next: predictive models bound to object types, what-if simulation on a branch of the ontology, audit anchoring.

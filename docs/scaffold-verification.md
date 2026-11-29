@@ -190,3 +190,17 @@ Run by Veerendra: the `workshop-ui` image built and served; Keycloak sign-in thr
 | UI tests (2 new, 26 total) | Agent badge, "on behalf of" and rationale shown; the person the agent acts for sees Approve disabled; another approver approves |
 
 **Not run:** against a real model (Ollama could not be downloaded in the build sandbox), or on the Compose stack. Needs `make seed` (core-fleet 0.4.0), `make dev-agent-client`, `ollama pull llama3.1`, `make sim`, `make agent-once`.
+
+## Hardening after Phase 4, slice 1 (21–27 November 2026)
+
+Measured from outside with S1.a's gateway and tools; method and conditions in [S1.a's benchmarks](https://github.com/veerendra-saraswathi/S1.a/blob/main/docs/benchmarks.md).
+
+| What | How it was run |
+|---|---|
+| Sink: one `unnest` insert per table, 0.1 s batch wait (21–22 November) | A/B on a 9,000-row batch: 864 → 398 ms (10.4k → 22.6k rows/s). End to end at 10 Hz on a quiet host: p95 146, 175, 246 and 293 ms at 3, 10, 50 and 100 drones |
+| Broker logins, topic ACLs, TLS on 8883 (26 November) | A gateway over TLS with its login: all 360 messages stored. A wrong password, no login and an untrusted certificate refused. 360 messages to another tenant's topic dropped by the broker, none stored |
+| `policy_context` and the Workshop's traceability views (26 November) | A build's gate journey and a requirement's evidence, read from S1.a's `drone-engineering` pack on the Compose stack. Workshop tests run inside the `s2/workshop-ui:dev` image |
+| Telemetry contract v1, strict bridge (27 November) | JSON Schema and 68 conformance cases, tested by `test_contract_v1.py`. Bridge and sink rebuilt strict on the stack; one ArduCopter SITL sortie: 1,565 published, delivered and stored, the dead-letter topic unchanged |
+| 4 partitions, two sinks, PostgreSQL under an init (27 November) | Reproduced first: an orphaned `pg_isready` from a timed-out healthcheck made the postmaster crash-restart; `init: true` stopped it. A one-hour soak at 100 drones over TLS: 3,511,364 delivered and stored, none dead-lettered, memory flat, no database restart. Minutes 30–60 inside 500 ms p95 every minute; 18 earlier minutes were not, each while the host stalled, so the run is inconclusive on time |
+
+**Not run:** the same hour on a host that does not stall, and an A/B of one sink against two.

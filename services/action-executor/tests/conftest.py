@@ -6,6 +6,8 @@ revisions, so the executor is tested against the schema it will meet in producti
 
     S2_TEST_ADMIN_URL   SQLAlchemy URL of a superuser on a PostgreSQL 18 + PostGIS server,
                         as for the ontology engine's tests. Unset: database tests skip.
+    S2_TEST_EXECUTOR_PASSWORD  the s2_executor role's password on that server, which the tests
+                        (re)set (default s2_executor_dev, the Compose stack's).
 
 Each test gets its own tenant.
 """
@@ -30,7 +32,10 @@ from s2_executor.settings import ExecutorSettings
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # Overridable so the migrations can be run from a patched copy on a server without PostGIS.
 ENGINE_ROOT = Path(os.environ.get("S2_TEST_ENGINE_ROOT", REPO_ROOT / "services" / "ontology-engine"))
-EXECUTOR_PASSWORD = "s2_executor_test"
+# Roles are shared by the whole server, so this is the password the Compose stack gives
+# s2_executor: run against the stack's server (make test-stack), setting it changes nothing
+# there. A different server's password can be given instead.
+EXECUTOR_PASSWORD = os.environ.get("S2_TEST_EXECUTOR_PASSWORD", "s2_executor_dev")
 
 
 @pytest.fixture(scope="session")

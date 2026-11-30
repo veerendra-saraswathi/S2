@@ -105,7 +105,7 @@ What is not, yet:
 
 - **Markings on reads** are enforced for objects, links, series reads and audit entries ([ADR 0010](adr/0010-markings-on-reads.md)). Not yet covered: write-back payloads in the outbox, action parameters, and telemetry outside the API.
 - **Telemetry isolation.** The telemetry tables have no row-level security; the engine filters by tenant in its queries, and in the local stack connects as a superuser.
-- **Audit anchoring.** The chain shows edits, reordering and gaps. It cannot show that the newest entries were removed unless its head hash is also kept outside the database. That is planned with the Phase 4 hardening.
+- **Audit anchoring.** The chain shows edits, reordering and gaps. The action executor also anchors each chain's Merkle root in a bucket with S3 Object Lock, so a rewrite of history, or removal of entries already anchored, no longer matches an anchor that can't be changed ([audit-hash.md](audit-hash.md)). Entries written since the last anchor are covered by the next one, so anchors are taken every few minutes. On the Compose stack the bucket is the local object store; the anchors are only independent of the database if the bucket is in an account its administrators can't reach.
 - **Read auditing.** Mutations and denials are audited; queries are not.
 - **Transport security and secrets.** The MQTT broker requires logins, enforces per-user topic ACLs and takes gateways over TLS on 8883. The rest of the local stack (Kafka, PostgreSQL, Keycloak) uses plaintext and default passwords.
 

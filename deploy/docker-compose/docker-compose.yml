@@ -349,8 +349,18 @@ services:
       <<: *s2-env
       # Its own role: BYPASSRLS, rights on the outbox and audit log only. Not s2_app.
       S2_EXECUTOR_DATABASE_URL: postgresql+psycopg://s2_executor:${S2_EXECUTOR_DB_PASSWORD:-s2_executor_dev}@postgres:5432/s2
+      # Anchors the audit chain every minute in a bucket with S3 Object Lock (compliance
+      # mode, 7 days). Here that is the local object store, which shows the mechanism; in
+      # production, a bucket in an account S2's operators cannot reach.
+      S2_ANCHOR_BUCKET: s2-audit-anchors
+      S2_ANCHOR_INTERVAL_S: "60"
+      S2_ANCHOR_RETENTION_DAYS: "7"
+      S2_S3_ENDPOINT: http://object-store:8333
+      S2_S3_ACCESS_KEY: s2dev
+      S2_S3_SECRET_KEY: s2devsecret
     depends_on:
       migrate: {condition: service_completed_successfully}
+      object-store: {condition: service_started}
 
   pipelines:
     # The lakehouse: Iceberg tables (catalog in Postgres schema `lakehouse`, files on the

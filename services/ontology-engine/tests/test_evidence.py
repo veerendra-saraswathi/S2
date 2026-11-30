@@ -190,3 +190,61 @@ def test_kept_inputs_cannot_be_changed_or_removed(
             ),
             {"d": b"\x00" * 32, "b": b"{}"},
         )
+
+
+def test_entries_prove_against_an_anchor(
+    owner_engine: Engine, client: TestClient, auth: Auth, drone: str, tenant
+) -> None:
+    from s2_common.merkle import leaf_hash, root, verify_inclusion
+
+    for reason in ("first check", "second check"):
+        client.post(
+            GROUND, json={"parameters": {"droneId": drone, "reason": reason}}, headers=auth("operator")
+        )
+    entries = _audit(client, auth)
+    size = entries[-1]["seq"]
+    hashes = [bytes.fromhex(e["entry_hash"]) for e in entries]
+    tree_root = root([leaf_hash(h) for h in hashes])
+    body = json.dumps({"tree_size": size, "root": tree_root.hex()}).encode()
+    with owner_engine.begin() as conn:  # as the executor's anchorer records it
+        conn.execute(
+            text(
+                "INSERT INTO ontology.audit_anchor (tenant_id, tree_size, root, head_hash, body,"
+                " store_bucket, store_key, store_version, retain_until)"
+                " VALUES (:t, :n, :r, :h, :b, 'anchors', 'k', 'v1',"
+                " now() + interval '7 days')"
+            ),
+            {"t": tenant, "n": size, "r": tree_root, "h": hashes[-1], "b": body},
+        )
+
+    anchors = client.get("/v1/audit/anchors", headers=auth("auditor")).json()
+    assert [(a["tree_size"], a["root"], a["body"]) for a in anchors] == [
+        (size, tree_root.hex(), body.decode())
+    ]
+    assert client.get("/v1/audit/anchors", headers=auth("operator")).status_code == 403
+
+    seqs = [1, size // 2, size]
+    got = client.get(
+        "/v1/audit/proofs", params={"tree_size": size, "seq": seqs}, headers=auth("auditor")
+    ).json()
+    assert got["root"] == tree_root.hex()
+    for proof in got["proofs"]:
+        leaf = leaf_hash(bytes.fromhex(proof["entry_hash"]))
+        path = [bytes.fromhex(p) for p in proof["path"]]
+        assert verify_inclusion(proof["seq"] - 1, size, leaf, path, tree_root)
+    assert [p["entry_hash"] for p in got["proofs"]] == [
+        entries[s - 1]["entry_hash"] for s in sorted(set(seqs))
+    ]
+
+    assert (
+        client.get(
+            "/v1/audit/proofs", params={"tree_size": size + 5, "seq": [1]}, headers=auth("auditor")
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(
+            "/v1/audit/proofs", params={"tree_size": size, "seq": [size + 1]}, headers=auth("auditor")
+        ).status_code
+        == 404
+    )

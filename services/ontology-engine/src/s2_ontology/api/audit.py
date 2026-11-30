@@ -13,11 +13,19 @@ from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from s2_common import merkle
 from s2_common.auth import Principal
 from s2_ontology.api.deps import AUDITOR, ONTOLOGY_ADMIN, get_session, require_roles
-from s2_ontology.api.schemas import AuditEntryOut, AuditVerification
+from s2_ontology.api.schemas import (
+    AuditAnchorOut,
+    AuditEntryOut,
+    AuditVerification,
+    InclusionProof,
+    InclusionProofs,
+)
 from s2_ontology.domain import actions, audit, markings, registry
 from s2_ontology.domain.errors import Denied, NotFound
 
@@ -117,3 +125,83 @@ def _objects(doc: Any) -> Iterator[tuple[str, dict[str, Any]]]:
     elif isinstance(doc, list):
         for value in doc:
             yield from _objects(value)
+
+
+@router.get(
+    "/anchors",
+    response_model=list[AuditAnchorOut],
+    summary="Anchors of this tenant's chain, newest first",
+    description=(
+        "Each is the Merkle root of the chain's first `tree_size` entry hashes, written by the"
+        " action executor to a bucket with S3 Object Lock. The copy in the bucket is the one to"
+        " trust; this is S2's record of where it is. docs/architecture/audit-hash.md."
+    ),
+)
+def list_anchors(
+    limit: Annotated[int, Query(ge=1, le=1000)] = 20,
+    principal: Principal = Depends(_readers),
+    session: Session = Depends(get_session),
+) -> list[AuditAnchorOut]:
+    rows = session.execute(
+        text(
+            "SELECT tree_size, root, head_hash, anchored_at, retain_until, store_bucket, store_key,"
+            " store_version, body FROM ontology.audit_anchor ORDER BY tree_size DESC LIMIT :limit"
+        ),
+        {"limit": limit},
+    ).all()
+    return [
+        AuditAnchorOut(
+            tree_size=r.tree_size,
+            root=bytes(r.root).hex(),
+            head_hash=bytes(r.head_hash).hex(),
+            anchored_at=r.anchored_at,
+            retain_until=r.retain_until,
+            store_bucket=r.store_bucket,
+            store_key=r.store_key,
+            store_version=r.store_version,
+            body=bytes(r.body).decode(),
+        )
+        for r in rows
+    ]
+
+
+@router.get(
+    "/proofs",
+    response_model=InclusionProofs,
+    summary="Prove entries are in the chain's first tree_size entries",
+    description=(
+        "For each `seq`, the entry's hash and its Merkle audit path (RFC 9162) in the tree of the"
+        " first `tree_size` entry hashes, with that tree's root. Checked against an anchor's root,"
+        " a proof shows the entry was in the chain when the anchor was written."
+    ),
+)
+def get_proofs(
+    tree_size: Annotated[int, Query(ge=1)],
+    seq: Annotated[list[int], Query(min_length=1, max_length=500)],
+    principal: Principal = Depends(_readers),
+    session: Session = Depends(get_session),
+) -> InclusionProofs:
+    hashes = [
+        bytes(h)
+        for h in session.scalars(
+            text("SELECT entry_hash FROM ontology.audit_log WHERE seq <= :n ORDER BY seq"), {"n": tree_size}
+        )
+    ]
+    if len(hashes) != tree_size:
+        raise NotFound(f"the chain has {len(hashes)} entries, not {tree_size}")
+    outside = sorted(s for s in set(seq) if not 1 <= s <= tree_size)
+    if outside:
+        raise NotFound(f"seq {outside} not in the first {tree_size} entries")
+    leaves = [merkle.leaf_hash(h) for h in hashes]
+    return InclusionProofs(
+        tree_size=tree_size,
+        root=merkle.root(leaves).hex(),
+        proofs=[
+            InclusionProof(
+                seq=s,
+                entry_hash=hashes[s - 1].hex(),
+                path=[p.hex() for p in merkle.inclusion_proof(s - 1, leaves)],
+            )
+            for s in sorted(set(seq))
+        ],
+    )

@@ -442,6 +442,33 @@ class AuditEntryOut(_Out):
         return value.hex()
 
 
+class AuditAnchorOut(BaseModel):
+    """An anchor of the audit chain: the Merkle root of its first `tree_size` entry hashes,
+    as written to a write-once bucket. `body` is that object's exact text."""
+
+    tree_size: int
+    root: str
+    head_hash: str
+    anchored_at: datetime
+    retain_until: datetime
+    store_bucket: str
+    store_key: str
+    store_version: str | None
+    body: str
+
+
+class InclusionProof(BaseModel):
+    seq: int
+    entry_hash: str
+    path: list[str]  # sibling hashes, leaf-most first (RFC 9162)
+
+
+class InclusionProofs(BaseModel):
+    tree_size: int
+    root: str
+    proofs: list[InclusionProof]
+
+
 class AuditVerification(BaseModel):
     entries: int
     verified: bool

@@ -41,10 +41,44 @@ re-hashed: whoever exports evidence needs every clearance the record carries.
 A re-hashed entry proves its content is the content that hash was computed over. Two
 entries with consecutive `seq`, the second's `prev_hash` equal to the first's
 `entry_hash`, are linked. Entries far apart in the chain are not linked without every entry
-between them, which a bundle for one flight does not carry. And the chain is not yet anchored
-outside the database, so the hashes are only as trustworthy as the copy they came from.
-Comparing a bundle's hashes with `GET /v1/audit` on the live system, or with a head hash
-recorded elsewhere, closes that gap.
+between them, which a bundle for one flight does not carry. Anchors close that gap.
+
+## Anchors
+
+The action executor's anchorer (`services/action-executor/src/s2_executor/anchor.py`) takes
+each tenant's chain every `S2_ANCHOR_INTERVAL_S` and, if it has grown:
+
+1. checks it: `seq` contiguous from 1, each entry linked to the one before, each new entry
+   re-hashing in the database;
+2. checks it still holds its last anchor: the Merkle root of the first `tree_size` entry
+   hashes must be the root anchored then. A chain rewritten since, even one re-hashed so
+   that `audit_verify` passes, fails here, and that tenant is not anchored again until a
+   person looks;
+3. writes the new root to `S2_ANCHOR_BUCKET` with S3 Object Lock in compliance mode for
+   `S2_ANCHOR_RETENTION_DAYS`: nobody, the bucket's owner included, can delete or change
+   that version before then;
+4. records what it wrote and where in `ontology.audit_anchor` (append-only; only the
+   executor's role inserts).
+
+The tree is Certificate Transparency's (RFC 6962): leaves are `SHA-256(0x00 || entry_hash)`
+in `seq` order, nodes `SHA-256(0x01 || left || right)`, split at the largest power of two
+below the size. The anchor document, as written:
+
+```json
+{"anchored_at":"...","format":"s2-audit-anchor/1","head_hash":"...","root":"...","tenant_id":"...","tree_size":13703}
+```
+
+`GET /v1/audit/anchors` lists them; `GET /v1/audit/proofs?tree_size=N&seq=...` returns each
+entry's hash and its audit path (RFC 9162) in the tree of the first `N` entries.
+`packages/s2-common/src/s2_common/merkle.py` is the reference. An entry with a proof that
+reaches an anchor's root was in the chain when that anchor was written, and since the
+anchor can't be changed, the chain can't since have been rewritten to drop or alter it
+without the next anchor failing.
+
+That holds only if the bucket is out of reach of whoever could rewrite the database: a
+bucket in another account, under another administrator. On the Compose stack it is the
+local object store (`s2-audit-anchors`, locked 7 days), which shows the mechanism but sits
+on the same machine.
 
 ## The inputs decisions cite
 
@@ -68,3 +102,4 @@ opa eval -d policies/ -I 'data.s2.compliance.authorise' < input.json
 ```
 
 Entries written before this was added have no `details.policy`. Their inputs were not kept.
+

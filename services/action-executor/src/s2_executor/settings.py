@@ -102,6 +102,17 @@ class ExecutorSettings(Settings):
     backoff_base_s: Annotated[float, Field(gt=0)] = 5.0
     backoff_cap_s: Annotated[float, Field(gt=0)] = 900.0
 
+    # Anchoring the audit chain (anchor.py). Off unless a bucket is named. The bucket gets
+    # S3 Object Lock; it must be one S2's operators cannot rewrite (another account).
+    anchor_bucket: str | None = None
+    anchor_interval_s: Annotated[float, Field(gt=0)] = 300.0
+    # How long each anchor is locked, in compliance mode: set it to the record's retention.
+    anchor_retention_days: Annotated[int, Field(ge=1)] = 7
+    s3_endpoint: str | None = None  # None: AWS
+    s3_access_key: str | None = None
+    s3_secret_key: str | None = None
+    s3_region: str = "us-east-1"
+
     # JSON object, e.g. {"cmms": {"type": "http", "base_url": "https://cmms.example/api"}}.
     # The default delivers nowhere: the `log` connector records the write-back and
     # reports success, so the local stack shows the whole loop with no external system.

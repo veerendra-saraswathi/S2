@@ -13,6 +13,15 @@ outbox (pending) --claim--> connector.deliver() --> delivered  + audit entry
 
 Design and trade-offs: [ADR 0009](../../docs/architecture/adr/0009-action-executor.md).
 
+It also **anchors the audit chain**, when `S2_ANCHOR_BUCKET` is set: on a thread of its own, it checks each tenant's chain and writes its Merkle root to a bucket with S3 Object Lock (`src/s2_executor/anchor.py`, [audit-hash.md](../../docs/architecture/audit-hash.md#anchors)). A chain that no longer holds its last anchor is not anchored again, and logs at ERROR. Anchoring failures never stop write-back delivery.
+
+| Setting | Default | |
+|---|---|---|
+| `S2_ANCHOR_BUCKET` | unset (off) | Created with Object Lock if missing; refused if it exists without it. In production, a bucket in an account S2's operators cannot reach |
+| `S2_ANCHOR_INTERVAL_S` | 300 | Compose: 60 |
+| `S2_ANCHOR_RETENTION_DAYS` | 7 | Compliance-mode lock on each anchor. Set it to the record's retention period |
+| `S2_S3_ENDPOINT`, `S2_S3_ACCESS_KEY`, `S2_S3_SECRET_KEY`, `S2_S3_REGION` | AWS | Compose: the local object store |
+
 ## Run
 
 Part of the Compose stack (`make up`). By default every connector is the `log` type: it records the write-back in the service log and reports success, so the loop is visible with no external system.
@@ -113,6 +122,7 @@ Adding another type means a class with `deliver(operation, payload, idempotency_
 |---|---|
 | `writeback_outbox` | `SELECT`; `UPDATE` of `status`, `attempts`, `next_attempt_at`, `delivered_at`, `last_error` only |
 | `audit_log` | `SELECT`, `INSERT` (the chain trigger fills in sequence and hashes; there is no `UPDATE` or `DELETE`) |
+| `audit_anchor` | `SELECT`, `INSERT` (migration `0008`; append-only) |
 | Everything else | none |
 
 ## Tests
@@ -122,4 +132,6 @@ make test                                           # connector tests; relay tes
 S2_TEST_ADMIN_URL=postgresql+psycopg://postgres:postgres_dev@localhost:5432/postgres make test
 ```
 
-The relay tests run against a real PostgreSQL migrated with the ontology engine's own revisions. They cover claiming, retry and backoff, dead letters, tenant audit chains, two workers racing, a crashed worker, a late finish after lease expiry, and what the role can and cannot do.
+The tests set `s2_executor`'s password, and roles belong to the whole server. It defaults to the Compose stack's (`s2_executor_dev`), so running them against the stack's server changes nothing; for another server, set `S2_TEST_EXECUTOR_PASSWORD`.
+
+The relay tests run against a real PostgreSQL migrated with the ontology engine's own revisions. They cover claiming, retry and backoff, dead letters, tenant audit chains, two workers racing, a crashed worker, a late finish after lease expiry, and what the role can and cannot do. The anchor tests cover an anchor's content and lock, a grown chain extending the last anchor, and refusing a chain rewritten and re-hashed so that `audit_verify` still passes.

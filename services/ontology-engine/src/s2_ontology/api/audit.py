@@ -128,6 +128,29 @@ def _objects(doc: Any) -> Iterator[tuple[str, dict[str, Any]]]:
 
 
 @router.get(
+    "/policy-bundles/{revision}",
+    summary="The policies a decision's revision names, as kept",
+    description=(
+        "Audit entries for actions cite `details.policy.revision`: the bundle of policies that"
+        ' decided. This returns that bundle as kept, `{"modules": {path: source}, "revision": ...}`;'
+        " the revision is the SHA-256 of the sources, sorted, as a compact JSON list"
+        " (s2_common.policy_bundle), so it can be checked."
+    ),
+    response_class=Response,
+    responses={200: {"content": {"application/json": {}}}},
+)
+def get_policy_bundle(
+    revision: Annotated[str, Path(pattern="^[0-9a-f]{64}$")],
+    principal: Principal = Depends(_readers),
+    session: Session = Depends(get_session),
+) -> Response:
+    body = actions.policy_bundle_body(session, revision)
+    if body is None:
+        raise NotFound(f"no policies kept for revision {revision}")
+    return Response(content=body, media_type="application/json")
+
+
+@router.get(
     "/anchors",
     response_model=list[AuditAnchorOut],
     summary="Anchors of this tenant's chain, newest first",

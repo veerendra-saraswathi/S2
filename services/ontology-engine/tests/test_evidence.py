@@ -248,3 +248,81 @@ def test_entries_prove_against_an_anchor(
         ).status_code
         == 404
     )
+
+
+class RevisionedOpa:
+    """The real policy engine, reporting a bundle revision and serving the given modules."""
+
+    def __init__(self, url: str, modules: dict[str, str], claimed: str) -> None:
+        from s2_common.opa import OpaClient
+
+        self._real = OpaClient(url)
+        self.served = modules
+        self.claimed = claimed
+
+    def decide(self, policy_path: str, input_doc: dict[str, Any], *, body: bytes | None = None) -> Any:
+        import dataclasses
+
+        return dataclasses.replace(
+            self._real.decide(policy_path, input_doc, body=body), revision=self.claimed
+        )
+
+    def modules(self) -> dict[str, str]:
+        return self.served
+
+    def healthy(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        self._real.close()
+
+
+@pytest.mark.parametrize("honest", [True, False])
+def test_each_decision_cites_its_policy_revision_and_the_policies_are_kept(
+    database: dict[str, str], opa_url: str, verifier: Any, auth: Auth, honest: bool
+) -> None:
+    import uuid as _uuid
+
+    from s2_common.policy_bundle import revision
+    from s2_ontology.app import create_app
+
+    from .conftest import _settings, load_pack
+
+    modules = {"s2/actions/standard.rego": f"package s2.actions.standard\n# {_uuid.uuid4()}\n"}
+    claimed = revision(modules.values()) if honest else _uuid.uuid4().hex + _uuid.uuid4().hex
+    opa = RevisionedOpa(opa_url, modules, claimed)
+    app = create_app(_settings(database, opa_url), verifier=verifier, opa=opa)  # type: ignore[arg-type]
+    with TestClient(app) as client:
+        for name in ("core-fleet",):
+            client.post("/v1/ontology/packs:apply", json=load_pack(name), headers=auth("ontology-admin"))
+        client.put(
+            "/v1/objects/CommercialDrone/DRN-0001",
+            json={"properties": {"callSign": "G-1", "model": "X8", "status": "READY"}},
+            headers=auth("ontology-admin"),
+        )
+        done = client.post(
+            GROUND,
+            json={"parameters": {"droneId": "DRN-0001", "reason": "routine check"}},
+            headers=auth("operator"),
+        )
+        assert done.status_code == 200, done.text
+        refused = client.post(
+            GROUND,
+            json={"parameters": {"droneId": "DRN-0001", "reason": "again please"}},
+            headers=auth("operator"),
+        )
+        assert refused.status_code == 403
+
+        decisions = [
+            e for e in _audit(client, auth) if e["event_type"] in {"action.executed", "action.denied"}
+        ]
+        assert [e["details"]["policy"]["revision"] for e in decisions] == [claimed, claimed]
+        kept = client.get(f"/v1/audit/policy-bundles/{claimed}", headers=auth("auditor"))
+        if honest:
+            assert kept.status_code == 200
+            assert json.loads(kept.content) == {"modules": modules, "revision": claimed}
+            assert (
+                client.get(f"/v1/audit/policy-bundles/{claimed}", headers=auth("operator")).status_code == 403
+            )
+        else:
+            assert kept.status_code == 404  # relabelled, not rebuilt: logged, never kept

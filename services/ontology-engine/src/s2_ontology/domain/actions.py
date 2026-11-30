@@ -17,6 +17,7 @@ before the error is raised.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -25,6 +26,7 @@ from jsonschema import Draft202012Validator
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
+from s2_common import policy_bundle
 from s2_common.auth import Principal
 from s2_common.opa import Decision, OpaClient, PolicyError, encode_input, input_digest
 from s2_ontology.api.schemas import ActionExecutionOut, WritebackOut
@@ -41,6 +43,8 @@ from s2_ontology.db.models import (
 from s2_ontology.domain import audit, objects, registry
 from s2_ontology.domain.errors import Conflict, Denied, DomainError, Invalid, NotFound, PolicyUnavailable
 from s2_ontology.domain.templates import TemplateError, render
+
+log = logging.getLogger("s2.ontology.actions")
 
 
 def execution_out(execution: ActionExecution) -> ActionExecutionOut:
@@ -382,6 +386,9 @@ def _decide(
         raise PolicyUnavailable("the policy engine is unavailable; the action was not executed") from exc
 
     _keep_input(session, principal, body)
+    if decision.revision is not None:
+        policy["revision"] = decision.revision
+        _keep_bundle(session, opa, decision.revision)
     if not decision.allow:
         audit.record(
             session,
@@ -414,6 +421,48 @@ _KEEP_INPUT = text(
 def _keep_input(session: Session, principal: Principal, body: bytes) -> None:
     """Keep one policy input, once, in the caller's transaction (append-only, by digest)."""
     session.execute(_KEEP_INPUT, {"tenant": principal.tenant_id, "body": body})
+
+
+# Revisions this process has found in the table. Added only once read back there, so a
+# transaction that rolls back never leaves a revision believed kept that isn't.
+_KEPT_REVISIONS: set[str] = set()
+
+
+def _keep_bundle(session: Session, opa: OpaClient, revision: str) -> None:
+    """Keep the policies of a revision the first time a decision cites it.
+
+    The modules are read from OPA and kept only if they give the revision OPA reported: a
+    bundle relabelled without being rebuilt is logged, not believed, and its decisions
+    cannot be re-run from the record.
+    """
+    if revision in _KEPT_REVISIONS:
+        return
+    if session.scalar(text("SELECT 1 FROM ontology.policy_bundle WHERE revision = :r"), {"r": revision}):
+        _KEPT_REVISIONS.add(revision)
+        return
+    try:
+        modules = opa.modules()
+    except PolicyError as exc:
+        log.error("could not read the policies to keep them", extra={"revision": revision, "error": str(exc)})
+        return
+    served = policy_bundle.revision(modules.values())
+    if served != revision:
+        log.error(
+            "OPA reports a policy revision its modules do not give; not kept",
+            extra={"reported": revision, "served": served, "alert": True},
+        )
+        return
+    session.execute(
+        text("INSERT INTO ontology.policy_bundle (revision, body) VALUES (:r, :b) ON CONFLICT DO NOTHING"),
+        {"r": revision, "b": policy_bundle.body(modules)},
+    )
+
+
+def policy_bundle_body(session: Session, revision: str) -> bytes | None:
+    """The policies a revision names, as kept: {"modules": {...}, "revision": ...}."""
+    return session.scalar(
+        text("SELECT body FROM ontology.policy_bundle WHERE revision = :r"), {"r": revision}
+    )
 
 
 def policy_input(session: Session, digest: str) -> bytes | None:

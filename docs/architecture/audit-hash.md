@@ -43,6 +43,24 @@ entries with consecutive `seq`, the second's `prev_hash` equal to the first's
 `entry_hash`, are linked. Entries far apart in the chain are not linked without every entry
 between them, which a bundle for one flight does not carry. Anchors close that gap.
 
+## The policies that decided
+
+OPA serves `policies/` as one bundle whose revision is the SHA-256 of its modules' sources,
+sorted, as a compact JSON list (`s2_common.policy_bundle`; paths are not hashed, since a
+module's package places it). The engine asks for provenance with each decision and adds the
+revision to `details.policy`:
+
+```json
+"policy": {"path": "s2/compliance/authorise", "input": "<sha256>", "revision": "<sha256>"}
+```
+
+The first time it meets a revision, it reads the modules OPA serves (`GET /v1/policies`) and
+keeps them in `ontology.policy_bundle` (append-only), only if they give that revision: a
+bundle relabelled without being rebuilt is logged, never kept. `GET
+/v1/audit/policy-bundles/{revision}` returns `{"modules": {...}, "revision": ...}`. With the
+input and that revision's modules, a decision re-runs on exactly what made it, however the
+policies have changed since. Decisions recorded before this have no revision.
+
 ## Anchors
 
 The action executor's anchorer (`services/action-executor/src/s2_executor/anchor.py`) takes

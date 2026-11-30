@@ -201,16 +201,35 @@ services:
       retries: 72
       start_period: 120s
 
+  policy-bundle:
+    # One-shot: copies ../../policies into a bundle whose revision is the SHA-256 of its
+    # Rego (s2_common.policy_bundle), which OPA then serves. After editing a policy, run
+    # `make policy-reload`: OPA does not watch the files, so a decision is never made by
+    # policies other than the revision it reports.
+    image: s2/ontology-engine:dev
+    container_name: s2-policy-bundle
+    user: "0"
+    command: ["python", "-m", "s2_common.policy_bundle", "/policies", "/bundle"]
+    restart: "no"
+    volumes:
+      - ../../policies:/policies:ro
+      - opa-bundle:/bundle
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
   opa:
-    # Serves ../../policies. --watch reloads Rego on save. Decision logs go to stdout;
-    # their ids are recorded in ontology.audit_log.policy_decision_id.
+    # Serves the policy bundle, reporting its revision with each decision (?provenance);
+    # S2 records it in the audit entry. Decision logs go to stdout; their ids are recorded
+    # in ontology.audit_log.policy_decision_id.
     image: openpolicyagent/opa:${OPA_VERSION:-1.20.2}
     container_name: s2-opa
-    command: ["run", "--server", "--addr=0.0.0.0:8181", "--log-format=json", "--set=decision_logs.console=true", "--watch", "/policies"]
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--log-format=json", "--set=decision_logs.console=true", "--bundle", "/bundle"]
     restart: unless-stopped
     ports: ["8181:8181"]
     volumes:
-      - ../../policies:/policies:ro
+      - opa-bundle:/bundle:ro
+    depends_on:
+      policy-bundle: {condition: service_completed_successfully}
 
   # ------------------------------------------------------------- S2 services
   migrate:
@@ -419,6 +438,7 @@ secrets:
     file: ./mosquitto/secrets/s2-sim.password
 
 volumes:
+  opa-bundle:
   pg-ontology:
   pg-telemetry:
   object-store:

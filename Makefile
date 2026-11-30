@@ -9,7 +9,7 @@ STACK_TEST_ENV := S2_TEST_ADMIN_URL=postgresql+psycopg://postgres:postgres_dev@l
                   S2_TEST_OPA_URL=http://localhost:8181
 
 .DEFAULT_GOAL := help
-.PHONY: help up mqtt-secrets down nuke ps logs seed sim sim-stop token psql sync lint fmt test test-stack policy-test ui
+.PHONY: help up mqtt-secrets down nuke ps logs seed sim sim-stop token psql sync lint fmt test test-stack policy-test policy-reload ui
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-14s %s\n", $$1, $$2}'
@@ -141,6 +141,10 @@ test: ## Run the tests (database and policy tests skip unless configured, see te
 
 test-stack: ## Run every test against the running Compose stack (after `make up`)
 	$(STACK_TEST_ENV) uv run pytest
+
+policy-reload: ## After editing policies/: rebuild the policy bundle (new revision) and restart OPA on it
+	$(COMPOSE) run --rm --no-deps policy-bundle
+	$(COMPOSE) restart opa
 
 policy-test: ## Run the Rego unit tests (needs the opa binary)
 	opa test policies -v

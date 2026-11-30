@@ -102,4 +102,6 @@ A rule that reads a field the input does not have is undefined, and an undefined
 opa test policies -v     # or: make policy-test
 ```
 
-The local stack's OPA watches this directory and reloads on save.
+The local stack's OPA serves this directory as a bundle, built by the one-shot `policy-bundle` service, whose revision is the SHA-256 of the Rego (`s2_common.policy_bundle`). It does not watch the files. After editing a policy, run `make policy-reload`: it rebuilds the bundle under its new revision, and restarts OPA on it. That way a decision is never made by policies other than the revision it reports.
+
+Every decision's audit entry records that revision (`details.policy.revision`). The first time the engine meets a revision, it reads the modules OPA serves, checks they give the revision, and keeps them, append-only, in `ontology.policy_bundle`. Auditors read them at `GET /v1/audit/policy-bundles/{revision}`, so any decision can be re-run later on exactly the policies that made it ([audit-hash.md](../docs/architecture/audit-hash.md#the-policies-that-decided)). Only Rego is bundled: a data file (`.json`, `.yaml`) would change decisions without changing the revision, so the bundle build refuses one.

@@ -48,6 +48,22 @@ class Decision:
     allow: bool
     reasons: tuple[str, ...] = ()
     decision_id: str | None = None
+    # The revision of the policy bundle that decided (OPA's provenance); None when OPA
+    # serves loose files rather than a bundle.
+    revision: str | None = None
+
+
+def bundle_revision(body: Any) -> str | None:
+    """The bundle revision in a `?provenance` response: one bundle's, or "name=rev;..." for several."""
+    bundles = ((body.get("provenance") or {}).get("bundles") or {}) if isinstance(body, dict) else {}
+    revisions = {
+        name: b.get("revision") for name, b in bundles.items() if isinstance(b, dict) and b.get("revision")
+    }
+    if not revisions:
+        return None
+    if len(revisions) == 1:
+        return next(iter(revisions.values()))
+    return ";".join(f"{name}={rev}" for name, rev in sorted(revisions.items()))
 
 
 class OpaClient:
@@ -61,6 +77,7 @@ class OpaClient:
         try:
             response = self._client.post(
                 f"/v1/data/{policy_path}",
+                params={"provenance": "true"},
                 content=body if body is not None else encode_input(input_doc),
                 headers={"Content-Type": "application/json"},
             )
@@ -70,9 +87,10 @@ class OpaClient:
             raise PolicyError(f"policy engine unavailable: {exc}") from exc
 
         decision_id = body.get("decision_id") if isinstance(body, dict) else None
+        revision = bundle_revision(body)
         result = body.get("result") if isinstance(body, dict) else None
         if not isinstance(result, dict):
-            return Decision(False, ("policy returned no decision",), decision_id)
+            return Decision(False, ("policy returned no decision",), decision_id, revision)
 
         deny = result.get("deny") or []
         reasons = (
@@ -83,7 +101,16 @@ class OpaClient:
         allowed = result.get("allow") is True and not reasons
         if not allowed and not reasons:
             reasons = ("not allowed by policy",)
-        return Decision(allowed, reasons, decision_id)
+        return Decision(allowed, reasons, decision_id, revision)
+
+    def modules(self) -> dict[str, str]:
+        """Every module OPA is serving: id -> source."""
+        try:
+            response = self._client.get("/v1/policies")
+            response.raise_for_status()
+            return {m["id"]: m["raw"] for m in response.json()["result"]}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise PolicyError(f"policy engine unavailable: {exc}") from exc
 
     def healthy(self) -> bool:
         try:

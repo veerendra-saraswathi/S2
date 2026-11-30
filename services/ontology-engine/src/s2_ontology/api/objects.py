@@ -23,6 +23,8 @@ from s2_ontology.api.schemas import (
     LinkWrite,
     ObjectOut,
     ObjectWrite,
+    PositionPoint,
+    PositionsOut,
     Provenance,
     TimeseriesOut,
     TimeseriesPoint,
@@ -309,4 +311,77 @@ def get_timeseries(
         metric=metric,
         unit=prop.unit,
         points=[TimeseriesPoint(time=row.time, value=row.value) for row in reversed(rows)],
+    )
+
+
+_POSITIONS = text(
+    """
+    SELECT time, ST_X(geom) AS lon, ST_Y(geom) AS lat, alt_m, heading_deg, speed_mps
+      FROM telemetry.position
+     WHERE tenant_id = :tenant AND object_type = :object_type AND object_pk = :object_pk
+       AND time >= :start AND time < :end
+     ORDER BY time DESC
+     LIMIT :limit
+    """
+)
+
+
+@router.get(
+    "/{object_type}/{primary_key}/positions",
+    response_model=PositionsOut,
+    summary="Read an object's positions from its telemetry",
+    description=(
+        "The newest `limit` positions in [start, end), oldest first. Default window: the last hour. "
+        "Served for object types that declare a geopoint property; that property's markings decide "
+        "who may read them."
+    ),
+)
+def get_positions(
+    request: Request,
+    object_type: str,
+    primary_key: str,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    limit: Annotated[int, Query(ge=1, le=10000)] = 1000,
+    principal: Principal = Depends(get_principal),
+    session: Session = Depends(get_session),
+) -> PositionsOut:
+    definition = _visible_type(session, principal, object_type)
+    readable = [
+        p
+        for p in definition.properties
+        if p.data_type == PropertyDataType.GEOPOINT and markings.visible_property(principal, definition, p)
+    ]
+    if not readable:
+        raise NotFound(f"{object_type} has no positions")
+    telemetry = request.app.state.telemetry_engine
+    if telemetry is None:
+        raise TelemetryUnavailable("no telemetry store is configured (S2_TELEMETRY_DATABASE_URL)")
+
+    end = end or datetime.now(UTC)
+    start = start or end - timedelta(hours=1)
+    parameters = {
+        "tenant": principal.tenant_id,
+        "object_type": object_type,
+        "object_pk": primary_key,
+        "start": start,
+        "end": end,
+        "limit": limit,
+    }
+    with telemetry.connect() as connection:
+        rows = connection.execute(_POSITIONS, parameters).all()
+    return PositionsOut(
+        object_type=object_type,
+        primary_key=primary_key,
+        points=[
+            PositionPoint(
+                time=row.time,
+                lon=row.lon,
+                lat=row.lat,
+                alt_m=row.alt_m,
+                heading_deg=row.heading_deg,
+                speed_mps=row.speed_mps,
+            )
+            for row in reversed(rows)
+        ],
     )

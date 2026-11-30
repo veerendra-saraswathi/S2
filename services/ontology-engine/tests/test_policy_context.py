@@ -50,6 +50,7 @@ PACK: dict[str, Any] = {
             "properties": [
                 _key("buildId"),
                 {"api_name": "status", "display_name": "S", "data_type": "string"},
+                {"api_name": "site", "display_name": "Site", "data_type": "geoshape"},
             ],
         },
         {
@@ -58,6 +59,7 @@ PACK: dict[str, Any] = {
             "properties": [
                 _key("runId"),
                 {"api_name": "verdict", "display_name": "V", "data_type": "string"},
+                {"api_name": "footprint", "display_name": "Footprint", "data_type": "geoshape"},
             ],
         },
         {
@@ -108,7 +110,12 @@ PACK: dict[str, Any] = {
                 }
             ],
             "policy_context": {
-                "run": {"object_type": "Run", "key": "{{ params.runId }}", "links": ["testsBuild"]},
+                "run": {
+                    "object_type": "Run",
+                    "key": "{{ params.runId }}",
+                    "links": ["testsBuild"],
+                    "covered_by": ["builds"],
+                },
                 "builds": {
                     "object_type": "Build",
                     "key": "{{ params.buildId }}",
@@ -151,6 +158,7 @@ def test_the_policy_sees_the_named_objects_and_their_links(recorded: tuple, auth
         "primary_key": "R1",
         "properties": {"runId": "R1", "verdict": "FAIL"},
         "links": {"testsBuild": ["B1"]},
+        "covered_by": {"builds": None},  # neither has a geometry: unknown, not false
     }
     assert context["builds"]["links"] == {"testRuns": ["R1"]}  # reverse names work too
 
@@ -306,3 +314,48 @@ def test_a_context_without_follow_is_stored_as_before(client: TestClient, auth: 
     listed = client.get("/v1/ontology/action-types", headers=auth("viewer")).json()
     (action,) = [a for a in listed if a["api_name"] == "promoteBuild"]
     assert "follow" not in action["policy_context"]["builds"]
+
+
+def _square(lon: float, lat: float, half: float) -> dict[str, Any]:
+    ring = [
+        [lon - half, lat - half],
+        [lon + half, lat - half],
+        [lon + half, lat + half],
+        [lon - half, lat + half],
+        [lon - half, lat - half],
+    ]
+    return {"type": "Polygon", "coordinates": [ring]}
+
+
+def test_covered_by_is_computed_in_postgis(recorded: tuple, auth: Auth) -> None:
+    client, opa = recorded
+    admin = auth("ontology-admin")
+    assert _apply(client, auth, PACK).status_code == 200
+    site = _square(78.35, 17.44, 0.01)
+    client.put("/v1/objects/Build/B20", json={"properties": {"status": "NEW", "site": site}}, headers=admin)
+    inside = {"type": "LineString", "coordinates": [[78.345, 17.435], [78.355, 17.445]]}
+    leaving = {"type": "LineString", "coordinates": [[78.345, 17.435], [78.37, 17.445]]}
+    for run, footprint in (("R20", inside), ("R21", leaving), ("R22", None)):
+        props = {"verdict": "PASS", **({"footprint": footprint} if footprint else {})}
+        client.put(f"/v1/objects/Run/{run}", json={"properties": props}, headers=admin)
+
+    def covered(run: str) -> Any:
+        opa.inputs.clear()
+        client.post(
+            "/v1/actions/promoteBuild/apply",
+            json={"parameters": {"buildId": "B20", "runId": run}},
+            headers=auth("operator"),
+        )
+        return opa.inputs[-1]["context"]["run"]["covered_by"]
+
+    assert covered("R20") == {"builds": True}
+    assert covered("R21") == {"builds": False}
+    assert covered("R22") == {"builds": None}  # no footprint: unknown
+
+
+def test_covered_by_must_name_another_entry(client: TestClient, auth: Auth) -> None:
+    pack = copy.deepcopy(PACK)
+    pack["action_types"][0]["policy_context"]["run"]["covered_by"] = ["nowhere"]
+    response = _apply(client, auth, pack)
+    assert response.status_code == 422, response.text
+    assert "covered_by names 'nowhere'" in response.text

@@ -316,9 +316,13 @@ def _upsert_action_type(
         "edits": [edit.model_dump(mode="json") for edit in spec.edits],
         "writeback": [w.model_dump(mode="json") for w in spec.writeback],
         "policy_path": spec.policy_path,
-        # An empty `follow` is left out, so action types stored before it existed re-apply unchanged.
+        # Empty `follow` and `covered_by` are left out, so action types stored before they
+        # existed re-apply unchanged.
         "policy_context": {
-            name: ref.model_dump(mode="json", exclude={"follow"} if not ref.follow else None)
+            name: ref.model_dump(
+                mode="json",
+                exclude={field for field in ("follow", "covered_by") if not getattr(ref, field)} or None,
+            )
             for name, ref in spec.policy_context.items()
         },
         "requires_approval": spec.requires_approval,
@@ -385,6 +389,11 @@ def _check_action(session: Session, spec: ActionTypeIn, where: str, hint: str) -
         for link in ref.links:
             if not _has_link(session, object_type, link):
                 raise Invalid(f"{step}: {ref.object_type} has no link '{link}'")
+        for other in ref.covered_by:
+            if other == name or other not in spec.policy_context:
+                raise Invalid(
+                    f"{step}: covered_by names '{other}', which is not another entry of this policy_context"
+                )
         for link, onward in ref.follow.items():
             far = _far_type(session, object_type, link)
             if far is None:

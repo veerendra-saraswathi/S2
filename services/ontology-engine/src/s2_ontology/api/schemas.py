@@ -154,12 +154,19 @@ class PolicyContextRef(_In):
     `{"subsystems": ["anomalies"], "registrations": []}`. The policy sees them under
     `followed`, and `truncated` is true when a limit cut a list short, so a policy can
     refuse rather than judge from part of the record.
+
+    `covered_by` names other entries whose geometry should contain this one's, such as a
+    flight's track and its permitted area.
     """
 
     object_type: PascalName
     key: str  # primary key; may reference inputs as `{{ params.<name> }}`
     links: list[CamelName] = Field(default_factory=list)  # forward or reverse names
     follow: dict[CamelName, list[CamelName]] = Field(default_factory=dict)
+    # Other entries of the same policy_context whose geometry should contain this one's.
+    # The policy sees `covered_by: {<entry>: true | false | null}`, computed in PostGIS
+    # (ST_CoveredBy); null when either object or geometry is missing.
+    covered_by: list[CamelName] = Field(default_factory=list)
 
 
 class ActionTypeIn(_In):
@@ -360,6 +367,21 @@ class TimeseriesOut(BaseModel):
     metric: str
     unit: str | None
     points: list[TimeseriesPoint]
+
+
+class PositionPoint(BaseModel):
+    time: datetime
+    lon: float
+    lat: float
+    alt_m: float | None
+    heading_deg: float | None
+    speed_mps: float | None
+
+
+class PositionsOut(BaseModel):
+    object_type: str
+    primary_key: str
+    points: list[PositionPoint]
 
 
 class WritebackOut(_Out):

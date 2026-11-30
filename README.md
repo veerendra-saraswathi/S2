@@ -100,7 +100,7 @@ The full rule, shared by every Samanvaya repository, is in [S1.a's Civilian use 
 - **One path for every change.** A request's parameters are checked against a JSON Schema. One OPA decision then covers both who may act and whether the object's state allows it. Edits, queued write-backs and the audit entry commit in one transaction.
 - **Fail closed.** If OPA is unreachable, or returns anything but a clean allow, nothing runs.
 - **Four-eyes approval.** An action can require a second person. Approving it re-runs the policy against current state, and requesters cannot approve their own requests.
-- **Policies see more than the target.** An action's `policy_context` loads the objects its parameters name, so a policy can check, say, the test run a build step cites. With `follow` it sees linked objects whole, two hops deep (a drone's subsystems and the anomalies against them), and is told when a list was cut short.
+- **Policies see more than the target.** An action's `policy_context` loads the objects its parameters name, so a policy can check, say, the test run a build step cites. With `follow` it sees linked objects whole, two hops deep (a drone's subsystems and the anomalies against them), and is told when a list was cut short. `covered_by` asks PostGIS whether one object's geometry lies inside another's, such as a flight's track inside its permitted area.
 - **Audit chain.** An append-only, per-tenant hash chain of every request, approval, refusal and execution. `GET /v1/audit/verify` re-walks it.
 
 ### Access control and tenancy

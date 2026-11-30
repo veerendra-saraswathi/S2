@@ -37,6 +37,16 @@ policy_context:
 
 When a policy needs the linked objects themselves, not only their keys, an entry may also declare `follow`: a map from a link name to the links to follow one hop further from each object found there. Two hops at most. The policy then sees `followed: {<link>: [{object_type, primary_key, properties, followed?}]}`, and `truncated`. `truncated` is true when more than 100 objects sat behind one link, or more than 500 in all, and the list was cut short; a policy should refuse then rather than judge from part of the record. A follow that names an unknown link, at either hop, is refused at registration. An entry without `follow` looks exactly as before.
 
+An entry may also name, in `covered_by`, other entries whose geometry should contain its own. S2 computes it in PostGIS (`ST_CoveredBy`: every point inside, the boundary counting as inside), and the policy sees `covered_by: {<entry>: true | false | null}`. `null` means either object or its geometry is missing; a policy should treat it as not covered. A `covered_by` that names anything but another entry of the same `policy_context` is refused at registration.
+
+```yaml
+policy_context:
+  track:  {object_type: FlightTrack, key: "{{ params.trackId }}", covered_by: [flight]}
+  flight: {object_type: Flight, key: "{{ params.flightId }}"}
+```
+
+An object's positions, as its telemetry reported them, are read with `GET /v1/objects/{type}/{key}/positions?start=&end=&limit=` (newest `limit` in the window, oldest first). It serves types that declare a geopoint property, and that property's markings decide who may read them.
+
 ```yaml
 policy_context:
   drone:

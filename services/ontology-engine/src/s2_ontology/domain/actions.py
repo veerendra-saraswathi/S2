@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from jsonschema import Draft202012Validator
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
 from s2_common.auth import Principal
@@ -226,6 +226,7 @@ def _context_snapshot(
     keys, at most 500 of them.
     """
     out: dict[str, dict[str, Any] | None] = {}
+    instances: dict[str, Any] = {}  # entry name -> the object's row id, for covered_by
     for name, ref in (action.policy_context or {}).items():
         out[name] = None
         try:
@@ -239,6 +240,7 @@ def _context_snapshot(
         if found is None:
             continue
         snapshot = objects.to_out(object_type, *found)
+        instances[name] = found[0].id
         links: dict[str, list[str]] = {}
         for link in ref.get("links") or []:
             far_type, far = objects.linked(session, object_type, snapshot.primary_key, link)
@@ -256,7 +258,30 @@ def _context_snapshot(
                 followed[link] = _follow(session, object_type, snapshot.primary_key, link, onward, budget)
             out[name]["followed"] = followed
             out[name]["truncated"] = budget.truncated
+    for name, ref in (action.policy_context or {}).items():
+        if out.get(name) is not None and ref.get("covered_by"):
+            inner = instances[name]
+            out[name]["covered_by"] = {
+                other: _covered_by(session, inner, instances.get(other)) for other in ref["covered_by"]
+            }
     return out
+
+
+_COVERED_BY = text(
+    "SELECT ST_CoveredBy(a.geometry, b.geometry) FROM ontology.object_instance a, ontology.object_instance b"
+    " WHERE a.id = :a AND b.id = :b"
+)
+
+
+def _covered_by(session: Session, inner: Any, outer: Any | None) -> bool | None:
+    """Whether every point of one object's geometry lies in another's, computed in PostGIS.
+
+    None when the other object is missing or either has no geometry: unknown, which a
+    policy should treat as not covered.
+    """
+    if outer is None:
+        return None
+    return session.execute(_COVERED_BY, {"a": inner, "b": outer}).scalar()
 
 
 # Limits on what `follow` loads for one context object: per link list, and in all.

@@ -299,6 +299,14 @@ def test_timeseries_without_a_telemetry_store(client: TestClient, auth: Auth, dr
     assert client.get(f"{base}/callSign", headers=viewer).status_code == 404
 
 
+def test_positions_without_a_telemetry_store(client: TestClient, auth: Auth, drone: str) -> None:
+    viewer = auth("viewer")
+    # CommercialDrone declares a geopoint, so it has positions; the store is what is missing.
+    assert client.get(f"/v1/objects/CommercialDrone/{drone}/positions", headers=viewer).status_code == 503
+    # A type with no geopoint has none.
+    assert client.get("/v1/objects/WorkOrder/WO-1/positions", headers=viewer).status_code == 404
+
+
 def test_a_lost_race_is_a_conflict_not_a_server_error(
     client: TestClient, auth: Auth, ontology: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

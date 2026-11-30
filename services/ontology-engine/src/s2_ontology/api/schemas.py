@@ -413,6 +413,10 @@ class ActionExecutionOut(BaseModel):
 
 
 class AuditEntryOut(_Out):
+    # id, tenant_id and prev_hash are hashed into entry_hash with the fields below, so a
+    # holder of an unredacted entry can re-compute its hash (docs/architecture/audit-hash.md).
+    id: uuid.UUID
+    tenant_id: uuid.UUID
     seq: int
     occurred_at: datetime
     actor_type: ActorType
@@ -431,7 +435,9 @@ class AuditEntryOut(_Out):
     # re-hashed by the client; GET /v1/audit/verify checks the stored chain.
     redacted: bool = False
 
-    @field_serializer("entry_hash")
+    prev_hash: bytes
+
+    @field_serializer("entry_hash", "prev_hash")
     def _hex(self, value: bytes) -> str:
         return value.hex()
 

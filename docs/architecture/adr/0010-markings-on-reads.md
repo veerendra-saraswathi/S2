@@ -38,7 +38,7 @@ A 403 would confirm the thing exists. The write case is different: the definitio
 
 ## Consequences
 
-- The dev realm gives `marking:internal` to `admin`, `operator`, `supervisor` and `auditor`; `approver` and `viewer` do not have it. Keycloak skips the realm import when the realm already exists, so a stack created earlier needs `make dev-markings` once, and new tokens.
+- The dev realm gives `marking:internal` to `admin`, `operator`, `supervisor` and `auditor`; `approver` and `viewer` do not have it. It gives `marking:pii` (personal data, such as a remote pilot's name) to `admin` and `auditor` only: an auditor exporting a flight's evidence must read the whole record. Keycloak skips the realm import when the realm already exists, so a stack created earlier needs `make dev-markings` once, and new tokens.
 - **Actions are not filtered.** An action's effects are defined by an ontology admin and run with the platform's authority once policy allows them; the caller does not see the changed values unless cleared (the response carries parameters, not object state). A policy that should depend on clearance can read the roles in its input.
 - **Not covered yet:** telemetry read straight from TimescaleDB, which has no row-level security either (a known gap); the outbox payload of a write-back, which the executor delivers whatever its markings; action parameters, which have no markings; search and aggregation, which do not exist yet; Workshop UI, which reads through the API and so inherits all of this.
 - Markings are free-form strings. A typo in a pack creates a marking nobody holds and hides the data from everyone, which is the safe failure.

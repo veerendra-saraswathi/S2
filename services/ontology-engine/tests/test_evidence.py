@@ -1,0 +1,192 @@
+"""What an evidence bundle relies on: every decision's input is kept and cited, and an
+audit entry's hash can be re-computed outside the database."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import DBAPIError
+
+from s2_common.audit_hash import entry_hash, jsonb_text
+
+from .conftest import Auth
+
+GROUND = "/v1/actions/groundDrone/apply"
+RETURN = "/v1/actions/returnDroneToService/apply"
+AUDITOR = ("auditor", "marking:internal", "marking:pii")
+
+
+def _audit(client: TestClient, auth: Auth) -> list[dict[str, Any]]:
+    entries = client.get("/v1/audit", params={"limit": 1000}, headers=auth(*AUDITOR)).json()
+    return sorted(entries, key=lambda e: e["seq"])
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {
+            "b": 1,
+            "a": 2,
+            "aa": 3,
+            "B": 4,
+            "é": 5,
+            "ab": [1, 2.5, -0.0001, 1e-07, 1e20, 3.0, 12345678901234567890],
+        },
+        {"text": 'quote " slash \\ tab \t newline \n bell \x07 del \x7f slash / ünïcode 🚁'},
+        {"nested": {"list": [], "obj": {}, "null": None, "t": True, "f": False}},
+        ["x", {"zz": 1, "z": 2}],
+        "plain",
+        0.1,
+    ],
+)
+def test_jsonb_text_matches_postgres(owner_engine: Engine, value: Any) -> None:
+    with owner_engine.connect() as conn:
+        rendered = conn.execute(text("SELECT CAST(:v AS jsonb)::text"), {"v": json.dumps(value)}).scalar()
+    assert jsonb_text(value) == rendered
+
+
+def test_every_entry_rehashes_and_every_decision_cites_its_input(
+    client: TestClient, auth: Auth, drone: str
+) -> None:
+    reason = 'hard landing: "rotor 3" \\ ünïcode\tcheck'
+    assert (
+        client.post(
+            GROUND, json={"parameters": {"droneId": drone, "reason": reason}}, headers=auth("operator")
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            GROUND, json={"parameters": {"droneId": drone, "reason": "looks wobbly"}}, headers=auth("viewer")
+        ).status_code
+        == 403
+    )
+    requested = client.post(RETURN, json={"parameters": {"droneId": drone}}, headers=auth("operator")).json()
+    approved = client.post(f"/v1/action-executions/{requested['id']}/approve", headers=auth("approver"))
+    assert approved.status_code == 200, approved.text
+
+    entries = _audit(client, auth)
+    assert entries, "no audit entries"
+    for before, entry in zip([None, *entries], entries, strict=False):
+        assert entry_hash(entry) == entry["entry_hash"], entry["seq"]
+        if before is not None and entry["seq"] == before["seq"] + 1:
+            assert entry["prev_hash"] == before["entry_hash"]
+
+    decisions = [
+        e for e in entries if e["event_type"] in {"action.executed", "action.denied", "action.requested"}
+    ]
+    assert [e["event_type"] for e in decisions] == [
+        "action.executed",
+        "action.denied",
+        "action.requested",
+        "action.executed",
+    ]
+    stages = []
+    for entry in decisions:
+        policy = entry["details"]["policy"]
+        assert policy["path"] == "s2/actions/ground_drone" or policy["path"].startswith("s2/")
+        got = client.get(f"/v1/audit/policy-inputs/{policy['input']}", headers=auth(*AUDITOR))
+        assert got.status_code == 200, got.text
+        assert hashlib.sha256(got.content).hexdigest() == policy["input"]
+        doc = json.loads(got.content)["input"]
+        assert doc["parameters"] == entry["details"]["parameters"]
+        stages.append((doc["stage"], doc["actor"]["id"]))
+    assert stages == [
+        ("request", "user-operator"),
+        ("request", "user-viewer"),
+        ("request", "user-operator"),
+        ("approval", "user-approver"),
+    ]
+
+
+PROBE: dict[str, Any] = {
+    "name": "evidence-probe",
+    "version": "0.1.0",
+    "object_types": [
+        {
+            "api_name": "Pilot",
+            "display_name": "Pilot",
+            "properties": [
+                {"api_name": "pilotId", "display_name": "Id", "data_type": "string", "is_primary_key": True},
+                {"api_name": "name", "display_name": "Name", "data_type": "string", "markings": ["pii"]},
+                {"api_name": "note", "display_name": "Note", "data_type": "string"},
+            ],
+        }
+    ],
+    "action_types": [
+        {
+            "api_name": "notePilot",
+            "display_name": "Note on a pilot",
+            "target_object_type": "Pilot",
+            "parameters": {
+                "type": "object",
+                "required": ["pilotId", "note"],
+                "properties": {"pilotId": {"type": "string"}, "note": {"type": "string"}},
+            },
+            "edits": [
+                {
+                    "op": "modify_object",
+                    "object_type": "Pilot",
+                    "target": "{{ params.pilotId }}",
+                    "assign": {"note": "{{ params.note }}"},
+                }
+            ],
+        }
+    ],
+}
+
+
+def test_an_input_is_shown_only_to_those_cleared_for_all_of_it(client: TestClient, auth: Auth) -> None:
+    admin = auth("ontology-admin", "marking:pii")
+    assert client.post("/v1/ontology/packs:apply", json=PROBE, headers=admin).status_code == 200
+    assert client.put(
+        "/v1/objects/Pilot/P1", json={"properties": {"name": "A. Pilot"}}, headers=admin
+    ).status_code in (200, 201)
+    done = client.post(
+        "/v1/actions/notePilot/apply",
+        json={"parameters": {"pilotId": "P1", "note": "ok"}},
+        headers=auth("operator"),
+    )
+    assert done.status_code == 200, done.text
+
+    executed = next(e for e in _audit(client, auth) if e["event_type"] == "action.executed")
+    url = f"/v1/audit/policy-inputs/{executed['details']['policy']['input']}"
+    refused = client.get(url, headers=auth("auditor"))
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["missing"] == ["marking:pii"]
+    assert client.get(url, headers=auth("viewer", "marking:pii")).status_code == 403  # auditors only
+    shown = client.get(url, headers=auth("auditor", "marking:pii"))
+    assert shown.status_code == 200
+    assert json.loads(shown.content)["input"]["target"]["properties"]["name"] == "A. Pilot"
+
+    assert client.get("/v1/audit/policy-inputs/" + "0" * 64, headers=auth(*AUDITOR)).status_code == 404
+    assert client.get("/v1/audit/policy-inputs/not-a-digest", headers=auth(*AUDITOR)).status_code == 422
+
+
+def test_kept_inputs_cannot_be_changed_or_removed(
+    owner_engine: Engine, client: TestClient, auth: Auth, drone: str
+) -> None:
+    assert (
+        client.post(
+            GROUND,
+            json={"parameters": {"droneId": drone, "reason": "routine check"}},
+            headers=auth("operator"),
+        ).status_code
+        == 200
+    )
+    for statement in ("UPDATE ontology.policy_input SET body = body", "DELETE FROM ontology.policy_input"):
+        with owner_engine.begin() as conn, pytest.raises(DBAPIError, match="append-only"):
+            conn.execute(text(statement))
+    with owner_engine.begin() as conn, pytest.raises(DBAPIError, match="ck_policy_input_digest"):
+        conn.execute(
+            text(
+                "INSERT INTO ontology.policy_input (tenant_id, digest, body)"
+                " VALUES (gen_random_uuid(), :d, :b)"
+            ),
+            {"d": b"\x00" * 32, "b": b"{}"},
+        )

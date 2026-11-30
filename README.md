@@ -101,7 +101,7 @@ The full rule, shared by every Samanvaya repository, is in [S1.a's Civilian use 
 - **Fail closed.** If OPA is unreachable, or returns anything but a clean allow, nothing runs.
 - **Four-eyes approval.** An action can require a second person. Approving it re-runs the policy against current state, and requesters cannot approve their own requests.
 - **Policies see more than the target.** An action's `policy_context` loads the objects its parameters name, so a policy can check, say, the test run a build step cites. With `follow` it sees linked objects whole, two hops deep (a drone's subsystems and the anomalies against them), and is told when a list was cut short. `covered_by` asks PostGIS whether one object's geometry lies inside another's, such as a flight's track inside its permitted area.
-- **Audit chain.** An append-only, per-tenant hash chain of every request, approval, refusal and execution. `GET /v1/audit/verify` re-walks it.
+- **Audit chain.** An append-only, per-tenant hash chain of every request, approval, refusal and execution. `GET /v1/audit/verify` re-walks it. Each decision's audit entry cites the exact input its policy was given, kept append-only by its SHA-256, so the decision can be re-run later, and entries can be re-hashed outside the database ([audit-hash.md](docs/architecture/audit-hash.md)).
 
 ### Access control and tenancy
 - **Sign-in through Keycloak (OIDC).** Tokens are verified by signature, issuer, audience and expiry. Realm roles gate the admin endpoints.
@@ -332,7 +332,7 @@ make seed    # apply the ontology packs, create demo drones and substations
 make sim     # start publishing synthetic telemetry
 ```
 
-Then try the slice. Dev users are `admin`, `operator`, `supervisor`, `approver`, `auditor` and `viewer`; each password is the user name followed by `-dev`. All but `approver` and `viewer` hold `marking:internal`, the clearance for data marked `internal` ([ADR 0010](docs/architecture/adr/0010-markings-on-reads.md)). A stack created before markings were enforced needs `make dev-markings` once.
+Then try the slice. Dev users are `admin`, `operator`, `supervisor`, `approver`, `auditor` and `viewer`; each password is the user name followed by `-dev`. All but `approver` and `viewer` hold `marking:internal`, the clearance for data marked `internal`; `admin` and `auditor` also hold `marking:pii`, for personal data ([ADR 0010](docs/architecture/adr/0010-markings-on-reads.md)). A stack created before these markings needs `make dev-markings` once.
 
 ```bash
 API=http://localhost:8000

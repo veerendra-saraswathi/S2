@@ -59,14 +59,17 @@ executor-role: ## One-time, for a stack created before Phase 2 (run after make u
 	$(COMPOSE) exec postgres psql -U postgres -d s2 -c "DO \$$\$$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 's2_executor') THEN CREATE ROLE s2_executor; END IF; END \$$\$$" -c "ALTER ROLE s2_executor LOGIN BYPASSRLS PASSWORD '$${S2_EXECUTOR_DB_PASSWORD:-s2_executor_dev}'"
 	$(COMPOSE) restart action-executor
 
-dev-markings: ## One-time, for a stack created before markings were enforced: give dev users marking:internal
+dev-markings: ## One-time, for a stack created before these markings: marking:internal for dev users, marking:pii for admin and auditor
 	$(COMPOSE) exec -T keycloak bash -c '\
 		set -e; K=/opt/keycloak/bin/kcadm.sh; \
 		$$K config credentials --server http://localhost:8080 --realm master \
 			--user "$$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null; \
 		$$K get roles/marking:internal -r s2 >/dev/null 2>&1 || \
 			$$K create roles -r s2 -s name=marking:internal -s "description=Cleared to read data marked internal"; \
+		$$K get roles/marking:pii -r s2 >/dev/null 2>&1 || \
+			$$K create roles -r s2 -s name=marking:pii -s "description=Cleared to read personal data, marked pii"; \
 		for user in admin operator supervisor auditor; do $$K add-roles -r s2 --uusername $$user --rolename marking:internal; done; \
+		for user in admin auditor; do $$K add-roles -r s2 --uusername $$user --rolename marking:pii; done; \
 		echo "done. Tokens issued before now lack the role: get a new one with make token."'
 
 lakehouse: ## Run the lakehouse CLI in the stack: make lakehouse ARGS="sync CommercialDrone --dry-run"

@@ -9,6 +9,7 @@
     "realm": [
       {"name": "ontology-admin", "description": "Define the ontology and write objects directly"},
       {"name": "marking:internal", "description": "Cleared to read data marked internal (ADR 0010)"},
+      {"name": "marking:pii", "description": "Cleared to read personal data, marked pii (ADR 0010)"},
       {"name": "operator", "description": "Request actions"},
       {"name": "approver", "description": "Approve or reject pending actions"},
       {"name": "fleet-supervisor", "description": "May ground a drone that is in a mission"},
@@ -236,7 +237,7 @@
       "firstName": "Ontology",
       "lastName": "Admin",
       "credentials": [{"type": "password", "value": "admin-dev", "temporary": false}],
-      "realmRoles": ["ontology-admin", "auditor", "viewer", "marking:internal"]
+      "realmRoles": ["ontology-admin", "auditor", "viewer", "marking:internal", "marking:pii"]
     },
     {
       "username": "operator",
@@ -276,7 +277,7 @@
       "firstName": "Compliance",
       "lastName": "Auditor",
       "credentials": [{"type": "password", "value": "auditor-dev", "temporary": false}],
-      "realmRoles": ["auditor", "viewer", "marking:internal"]
+      "realmRoles": ["auditor", "viewer", "marking:internal", "marking:pii"]
     },
     {
       "username": "viewer",

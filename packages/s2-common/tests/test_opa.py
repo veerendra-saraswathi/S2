@@ -1,9 +1,11 @@
+import hashlib
+import json
 from typing import Any
 
 import httpx
 import pytest
 
-from s2_common.opa import OpaClient, PolicyError
+from s2_common.opa import OpaClient, PolicyError, encode_input, input_digest
 
 
 def client_returning(body: Any = None, status: int = 200, raises: Exception | None = None) -> OpaClient:
@@ -63,3 +65,26 @@ def test_health() -> None:
     assert client_returning({}).healthy()
     assert not client_returning({}, status=500).healthy()
     assert not client_returning(raises=httpx.ConnectError("refused")).healthy()
+
+
+def test_what_is_sent_is_the_one_encoding_and_its_digest_names_it() -> None:
+    sent: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={"result": {"allow": True}})
+
+    client = OpaClient(
+        "http://opa:8181",
+        client=httpx.Client(base_url="http://opa:8181", transport=httpx.MockTransport(handler)),
+    )
+    doc = {"b": [1, 2.5], "a": {"name": "Pilot Ä"}}
+    client.decide("s2/actions/standard", doc)
+    body = encode_input(doc)
+    assert sent == [body]
+    assert body == '{"input":{"a":{"name":"Pilot Ä"},"b":[1,2.5]}}'.encode()
+    assert json.loads(body) == {"input": doc}
+    assert input_digest(body) == hashlib.sha256(body).hexdigest()
+
+    client.decide("s2/actions/standard", doc, body=body)
+    assert sent[-1] == body

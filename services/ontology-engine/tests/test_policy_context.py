@@ -23,9 +23,9 @@ class RecordingOpa(OpaClient):
         super().__init__(url)
         self.inputs: list[dict[str, Any]] = []
 
-    def decide(self, policy_path: str, input_doc: dict[str, Any]) -> Decision:
+    def decide(self, policy_path: str, input_doc: dict[str, Any], *, body: bytes | None = None) -> Decision:
         self.inputs.append(input_doc)
-        return super().decide(policy_path, input_doc)
+        return super().decide(policy_path, input_doc, body=body)
 
 
 @pytest.fixture(scope="module")

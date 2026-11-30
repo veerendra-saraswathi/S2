@@ -26,7 +26,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
 from s2_common.auth import Principal
-from s2_common.opa import Decision, OpaClient, PolicyError
+from s2_common.opa import Decision, OpaClient, PolicyError, encode_input, input_digest
 from s2_ontology.api.schemas import ActionExecutionOut, WritebackOut
 from s2_ontology.db.models import (
     ActionExecution,
@@ -136,7 +136,7 @@ def request(
         return previous, True
 
     _validate_parameters(action, parameters)
-    decision = _decide(session, opa, principal, action, parameters, stage="request")
+    decision, policy = _decide(session, opa, principal, action, parameters, stage="request")
 
     execution = ActionExecution(
         tenant_id=principal.tenant_id,
@@ -166,11 +166,12 @@ def request(
                 "action": api_name,
                 "parameters": parameters,
                 **({"rationale": rationale} if rationale else {}),
+                "policy": policy,
             },
             policy_decision_id=decision.decision_id,
         )
     else:
-        _execute(session, principal, action, execution, decision.decision_id)
+        _execute(session, principal, action, execution, decision.decision_id, policy)
     return execution, False
 
 
@@ -334,7 +335,12 @@ def _decide(
     stage: str,
     requested_by: str | None = None,
     requested_on_behalf_of: str | None = None,
-) -> Decision:
+) -> tuple[Decision, dict[str, str]]:
+    """Ask the action's policy, keeping the input it was asked on.
+
+    Returns the decision and the reference its audit entries cite: the policy path and
+    the SHA-256 of the exact input sent, which `ontology.policy_input` keeps.
+    """
     policy_input = {
         "stage": stage,  # "request" | "approval"
         "actor": {
@@ -358,8 +364,10 @@ def _decide(
         # Objects the action type names beyond its target (`policy_context`); {} when none.
         "context": _context_snapshot(session, action, parameters),
     }
+    body = encode_input(policy_input)
+    policy = {"path": action.policy_path, "input": input_digest(body)}
     try:
-        decision = opa.decide(action.policy_path, policy_input)
+        decision = opa.decide(action.policy_path, policy_input, body=body)
     except PolicyError as exc:
         audit.record(
             session,
@@ -373,6 +381,7 @@ def _decide(
         session.commit()
         raise PolicyUnavailable("the policy engine is unavailable; the action was not executed") from exc
 
+    _keep_input(session, principal, body)
     if not decision.allow:
         audit.record(
             session,
@@ -381,14 +390,43 @@ def _decide(
             outcome=AuditOutcome.DENIED,
             resource_type="action_type",
             resource_id=action.api_name,
-            details={"stage": stage, "reasons": list(decision.reasons), "parameters": parameters},
+            details={
+                "stage": stage,
+                "reasons": list(decision.reasons),
+                "parameters": parameters,
+                "policy": policy,
+            },
             policy_decision_id=decision.decision_id,
         )
         session.commit()
         raise Denied(
             "action denied by policy", reasons=list(decision.reasons), decision_id=decision.decision_id
         )
-    return decision
+    return decision, policy
+
+
+_KEEP_INPUT = text(
+    "INSERT INTO ontology.policy_input (tenant_id, digest, body) VALUES (:tenant, sha256(:body), :body)"
+    " ON CONFLICT DO NOTHING"
+)
+
+
+def _keep_input(session: Session, principal: Principal, body: bytes) -> None:
+    """Keep one policy input, once, in the caller's transaction (append-only, by digest)."""
+    session.execute(_KEEP_INPUT, {"tenant": principal.tenant_id, "body": body})
+
+
+def policy_input(session: Session, digest: str) -> bytes | None:
+    """The input a decision was asked on, exactly as sent: the bytes whose SHA-256 is `digest`."""
+    try:
+        key = bytes.fromhex(digest)
+    except ValueError:
+        return None
+    if len(key) != 32:
+        return None
+    return session.scalar(
+        text("SELECT body FROM ontology.policy_input WHERE digest = :digest"), {"digest": key}
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -424,6 +462,7 @@ def _execute(
     action: ActionType,
     execution: ActionExecution,
     decision_id: str | None,
+    policy: dict[str, str],
 ) -> None:
     """Apply the edits and queue the write-backs, atomically.
 
@@ -431,7 +470,7 @@ def _execute(
     savepoint and is recorded on the execution as `failed`; it never half-applies.
     """
     params = execution.parameters
-    details: dict[str, Any] = {"action": action.api_name, "parameters": params}
+    details: dict[str, Any] = {"action": action.api_name, "parameters": params, "policy": policy}
     try:
         with session.begin_nested():
             changes = [_apply_edit(session, principal, edit, params) for edit in action.edits]
@@ -504,7 +543,7 @@ def approve(
     action = execution.action_type
     if action.version != execution.action_type_version:
         raise Conflict("the action definition changed after this request was made; submit it again")
-    decision = _decide(
+    decision, policy = _decide(
         session,
         opa,
         principal,
@@ -515,7 +554,7 @@ def approve(
         requested_on_behalf_of=execution.on_behalf_of,
     )
     execution.approved_by = principal.subject
-    _execute(session, principal, action, execution, decision.decision_id)
+    _execute(session, principal, action, execution, decision.decision_id, policy)
     return execution
 
 

@@ -4,7 +4,7 @@
 # Applying is idempotent. See ontologies/README.md for the rules on changing a pack.
 
 name: core-fleet
-version: 0.4.0
+version: 0.5.0
 description: Vehicles, missions and work orders shared by every vertical.
 
 object_types:
@@ -44,6 +44,17 @@ object_types:
         data_type: timeseries
         binding: {metric: actuator_health}
         markings: [internal]
+      - api_name: relativeAltitude
+        display_name: Height above take-off
+        description: Height above the take-off point, from the autopilot (MAVLink relative altitude).
+        data_type: timeseries
+        unit: m
+        binding: {metric: rel_alt_m}
+      - api_name: armed
+        display_name: Armed
+        description: 1 while the motors are armed, 0 otherwise.
+        data_type: timeseries
+        binding: {metric: armed}
 
   - api_name: GroundRobot
     display_name: Ground robot

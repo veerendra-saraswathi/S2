@@ -4,11 +4,13 @@ import { createBrowserRouter, NavLink, Outlet, RouterProvider } from "react-rout
 import { Button, ErrorBox, Loading } from "./components/ui";
 import { AuthProvider, CALLBACK_PATH, useAuth } from "./lib/auth";
 import { useResource } from "./lib/useResource";
+import { AircraftPage } from "./pages/AircraftPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { BuildPage } from "./pages/BuildPage";
 import { CallbackPage } from "./pages/CallbackPage";
 import { ExplorerPage } from "./pages/ExplorerPage";
+import { FlightPage } from "./pages/FlightPage";
 import { ObjectPage } from "./pages/ObjectPage";
 import { RequirementPage } from "./pages/RequirementPage";
 import { TriagePage } from "./pages/TriagePage";
@@ -142,6 +144,9 @@ export const routes = [
       // Engineering traceability (drone-engineering pack): a build's gate journey, a requirement's evidence.
       { path: "builds/:key", element: <BuildPage /> },
       { path: "requirements/:key", element: <RequirementPage /> },
+      // Flight compliance (flight-compliance pack): an aircraft's record, one flight's.
+      { path: "aircraft/:key", element: <AircraftPage /> },
+      { path: "flights/:key", element: <FlightPage /> },
       {
         path: "map",
         element: (

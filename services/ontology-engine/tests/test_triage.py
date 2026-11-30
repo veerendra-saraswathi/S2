@@ -213,3 +213,98 @@ def test_rules_are_applied_idempotently(client: TestClient, auth: Auth, ontology
         "/v1/ontology/packs:apply", json=load_pack("core-fleet"), headers=auth("ontology-admin")
     ).json()
     assert "TriageRule:degradingActuators" in again["unchanged"]
+
+
+# --------------------------------------------------------------------------- #
+# Relative dates: {"days_from_now": N}
+# --------------------------------------------------------------------------- #
+
+EXPIRY_PACK: dict[str, Any] = {
+    "name": "expiry-probe",
+    "version": "0.1.0",
+    "object_types": [
+        {
+            "api_name": "Policy",
+            "display_name": "Policy",
+            "properties": [
+                {"api_name": "policyNo", "display_name": "No", "data_type": "string", "is_primary_key": True},
+                {"api_name": "validUntil", "display_name": "Valid until", "data_type": "date"},
+                {"api_name": "renewBy", "display_name": "Renew by", "data_type": "timestamp"},
+                {"api_name": "insurer", "display_name": "Insurer", "data_type": "string"},
+            ],
+        }
+    ],
+    "triage_rules": [
+        {
+            "api_name": "expiringWithinThirtyDays",
+            "display_name": "Expiring within 30 days",
+            "object_type": "Policy",
+            "when": [
+                {"property": "validUntil", "op": "ge", "value": {"days_from_now": 0}},
+                {"property": "validUntil", "op": "lt", "value": {"days_from_now": 30}},
+            ],
+        },
+        {
+            "api_name": "renewalOverdue",
+            "display_name": "Renewal overdue",
+            "object_type": "Policy",
+            "when": [{"property": "renewBy", "op": "lt", "value": {"days_from_now": 0}}],
+        },
+    ],
+}
+
+
+def test_a_relative_date_is_resolved_when_the_rule_runs(tclient: TestClient, auth: Auth) -> None:
+    admin = auth("ontology-admin")
+    assert tclient.post("/v1/ontology/packs:apply", json=EXPIRY_PACK, headers=admin).status_code == 200
+    today = dt.datetime.now(dt.UTC).date()
+    now = dt.datetime.now(dt.UTC)
+    policies = {
+        "P-SOON": {"validUntil": (today + dt.timedelta(days=10)).isoformat()},
+        "P-TODAY": {"validUntil": today.isoformat()},
+        "P-LATER": {"validUntil": (today + dt.timedelta(days=60)).isoformat()},
+        "P-LAPSED": {"validUntil": (today - dt.timedelta(days=1)).isoformat()},
+        "P-NONE": {},
+        # Two spellings of a past instant, and one in the future: parsed, not compared as text.
+        "R-PAST-Z": {"renewBy": (now - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        "R-PAST-MS": {"renewBy": (now - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000+00:00")},
+        "R-FUTURE": {"renewBy": (now + dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+    }
+    for key, props in policies.items():
+        response = tclient.put(f"/v1/objects/Policy/{key}", json={"properties": props}, headers=admin)
+        assert response.status_code == 200, response.text
+
+    soon = queue(tclient, auth("viewer"), "expiringWithinThirtyDays")
+    assert sorted(keys(soon)) == ["P-SOON", "P-TODAY"]
+    evidence = next(i for i in soon["items"] if i["object"]["primary_key"] == "P-SOON")["evidence"]
+    # The evidence shows the date the rule stood for, not the rule's own spelling.
+    assert evidence[1] == {
+        "property": "validUntil",
+        "op": "lt",
+        "expected": (today + dt.timedelta(days=30)).isoformat(),
+        "actual": (today + dt.timedelta(days=10)).isoformat(),
+        "observed_at": None,
+    }
+    assert sorted(keys(queue(tclient, auth("viewer"), "renewalOverdue"))) == ["R-PAST-MS", "R-PAST-Z"]
+
+
+@pytest.mark.parametrize(
+    ("condition", "message"),
+    [
+        ({"property": "insurer", "op": "lt", "value": {"days_from_now": 3}}, "needs a number, a date"),
+        (
+            {"property": "validUntil", "op": "eq", "value": {"days_from_now": 3}},
+            "compares a date or timestamp",
+        ),
+        ({"property": "validUntil", "op": "lt", "value": {"days_from_now": 1.5}}, "whole number of days"),
+        ({"property": "validUntil", "op": "lt", "value": {"weeks": 2}}, "whole number of days"),
+    ],
+)
+def test_a_relative_value_that_could_never_work_is_refused(
+    client: TestClient, auth: Auth, condition: dict[str, Any], message: str
+) -> None:
+    pack = copy.deepcopy(EXPIRY_PACK)
+    pack["triage_rules"] = [{**pack["triage_rules"][0], "when": [condition]}]
+    response = client.post("/v1/ontology/packs:apply", json=pack, headers=auth("ontology-admin"))
+    assert response.status_code == 422, response.text
+    assert message in response.text

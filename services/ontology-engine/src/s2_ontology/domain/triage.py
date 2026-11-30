@@ -88,6 +88,26 @@ def _holds(op: str, actual: Any, expected: Any) -> bool:
     return False
 
 
+def _resolve(kind: PropertyDataType, actual: Any, expected: Any, now: dt.datetime) -> tuple[Any, Any]:
+    """Turn a relative value ({"days_from_now": N}) and the stored ISO string into comparable values.
+
+    A date compares with today + N days, a timestamp with now + N days. A stored value that
+    does not parse becomes None, which matches nothing but `ne`.
+    """
+    if not (isinstance(expected, dict) and "days_from_now" in expected):
+        return actual, expected
+    offset = dt.timedelta(days=expected["days_from_now"])
+    try:
+        if kind == PropertyDataType.DATE:
+            return (dt.date.fromisoformat(actual) if actual is not None else None), now.date() + offset
+        stamp = dt.datetime.fromisoformat(actual) if actual is not None else None
+        if stamp is not None and stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=dt.UTC)
+        return stamp, now + offset
+    except (TypeError, ValueError):
+        return None, now + offset
+
+
 def evaluate(
     session: Session,
     telemetry: Engine | None,
@@ -129,6 +149,7 @@ def evaluate(
                     )
                     latest[condition["property"]] = {r.object_pk: (r.value, r.time) for r in result}
 
+    clock = dt.datetime.now(dt.UTC)
     items: list[TriageItemOut] = []
     for key, properties in values.items():
         evidence: list[Evidence] = []
@@ -140,10 +161,18 @@ def evaluate(
                 actual, observed_at = reading if reading else (None, None)
             else:
                 actual = properties.get(name)
-            if not _holds(op, actual, expected):
+            compared, resolved = _resolve(definition[name].data_type, actual, expected, now or clock)
+            if not _holds(op, compared, resolved):
                 break
             evidence.append(
-                Evidence(property=name, op=op, expected=expected, actual=actual, observed_at=observed_at)
+                Evidence(
+                    property=name,
+                    op=op,
+                    # A relative value is shown as the date or time it stood for.
+                    expected=resolved.isoformat() if isinstance(expected, dict) else expected,
+                    actual=actual,
+                    observed_at=observed_at,
+                )
             )
         else:
             items.append(

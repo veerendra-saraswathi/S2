@@ -444,7 +444,7 @@ flowchart LR
 
 - **Phase 1 (done):** monorepo, local stack, ontology registry, telemetry path, governed actions, audit chain.
 - **Phase 2 (done but dbt):** the action executor delivers queued write-backs (built, with Maximo and SAP PM adapters); the lakehouse with dataset branching and lineage (built; dbt and incremental sync to come); access control on reads (built).
-- **Phase 3 (in progress, paused for Phase 4):** the Workshop UI. Built: ontology explorer, objects with live series, triage queues from rules in packs, map, actions, approval queue, audit log, and traceability views for builds and requirements. Still to do: live updates instead of polling, timeline view across objects, the 3D view (CesiumJS).
+- **Phase 3 (in progress, paused for Phase 4):** the Workshop UI. Built: ontology explorer, objects with live series, triage queues from rules in packs, map, actions, approval queue, audit log, traceability views for builds and requirements, and flight-compliance views (an aircraft's record and what expires next; a flight's plan beside what was flown, with its permit, planned area and track on a map). Still to do: live updates instead of polling, timeline view across objects, the 3D view (CesiumJS).
 - **Hardening, alongside the phases (done):** telemetry contract v1 frozen with a strict bridge, broker logins, ACLs and TLS, 4 telemetry partitions with two sinks, and `policy_context` for gate policies, with `follow` for linked objects two hops deep.
 - **Phase 4 (in progress):** built: governed AI agents that propose from triage queues on a local model. Next: predictive models bound to object types, what-if simulation, external anchoring of the audit chain.
 

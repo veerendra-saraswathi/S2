@@ -87,6 +87,9 @@ export function ObjectPage() {
 const TRACE_VIEWS: Record<string, { label: string; path: (key: string) => string }> = {
   SoftwareBuild: { label: "Gate journey", path: (key) => `/builds/${encodeURIComponent(key)}` },
   Requirement: { label: "Traceability", path: (key) => `/requirements/${encodeURIComponent(key)}` },
+  // Flight compliance (flight-compliance pack): an aircraft's record, a flight's plan, track and decisions.
+  CommercialDrone: { label: "Compliance", path: (key) => `/aircraft/${encodeURIComponent(key)}` },
+  Flight: { label: "Flight record", path: (key) => `/flights/${encodeURIComponent(key)}` },
 };
 
 /** The key first, then the title, then the rest as the type lists them. */

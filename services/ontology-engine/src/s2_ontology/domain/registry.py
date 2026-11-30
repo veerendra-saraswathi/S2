@@ -491,6 +491,22 @@ def _upsert_triage_rule(
             raise Invalid(f"{step}: a time series is tested with lt, le, gt or ge")
         if condition.max_age_s is not None and kind != PropertyDataType.TIMESERIES:
             raise Invalid(f"{step}: max_age_s applies to time series only")
+        if isinstance(condition.value, dict):
+            # A relative date: {"days_from_now": N}, resolved when the rule is evaluated.
+            if (
+                set(condition.value) != {"days_from_now"}
+                or not isinstance(condition.value["days_from_now"], int)
+                or isinstance(condition.value["days_from_now"], bool)
+            ):
+                raise Invalid(f"{step}: a relative value is {{days_from_now: <whole number of days>}}")
+            if kind not in (PropertyDataType.DATE, PropertyDataType.TIMESTAMP) or condition.op not in (
+                "lt",
+                "le",
+                "gt",
+                "ge",
+            ):
+                raise Invalid(f"{step}: days_from_now compares a date or timestamp with lt, le, gt or ge")
+            continue
         values = condition.value if condition.op == "in" else [condition.value]
         if condition.op == "in" and not (isinstance(condition.value, list) and condition.value):
             raise Invalid(f"{step}: 'in' needs a non-empty list")

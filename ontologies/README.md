@@ -52,6 +52,7 @@ triage_rules:
 
 - Operators: `eq`, `ne`, `in` (a list) on text, numbers, booleans and dates; `lt`, `le`, `gt`, `ge` on numbers, dates and time series.
 - On a time series the condition tests the latest reading, which must be no older than `max_age_s` (default 900). A missing or stale reading fails the condition.
+- A date or timestamp can be compared with a time relative to now: `value: {days_from_now: 30}` is today + 30 days for a date, now + 30 days for a timestamp, resolved each time the queue is read, with `lt`, `le`, `gt` or `ge`. The stored value is parsed, not compared as text. The item's evidence shows the date it stood for. For example, `{property: validUntil, op: lt, value: {days_from_now: 30}}` with `{property: validUntil, op: ge, value: {days_from_now: 0}}` queues what expires within 30 days.
 - A missing stored value fails every comparison except `ne`.
 - Values must fit the property: numbers for numeric properties, members of its `enum` when it has one.
 - A rule that tests a marked property is visible only to people cleared for it.

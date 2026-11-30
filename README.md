@@ -100,7 +100,7 @@ The full rule, shared by every Samanvaya repository, is in [S1.a's Civilian use 
 - **One path for every change.** A request's parameters are checked against a JSON Schema. One OPA decision then covers both who may act and whether the object's state allows it. Edits, queued write-backs and the audit entry commit in one transaction.
 - **Fail closed.** If OPA is unreachable, or returns anything but a clean allow, nothing runs.
 - **Four-eyes approval.** An action can require a second person. Approving it re-runs the policy against current state, and requesters cannot approve their own requests.
-- **Policies see more than the target.** An action's `policy_context` loads the objects its parameters name, so a policy can check, say, the test run a build step cites.
+- **Policies see more than the target.** An action's `policy_context` loads the objects its parameters name, so a policy can check, say, the test run a build step cites. With `follow` it sees linked objects whole, two hops deep (a drone's subsystems and the anomalies against them), and is told when a list was cut short.
 - **Audit chain.** An append-only, per-tenant hash chain of every request, approval, refusal and execution. `GET /v1/audit/verify` re-walks it.
 
 ### Access control and tenancy
@@ -445,7 +445,7 @@ flowchart LR
 - **Phase 1 (done):** monorepo, local stack, ontology registry, telemetry path, governed actions, audit chain.
 - **Phase 2 (done but dbt):** the action executor delivers queued write-backs (built, with Maximo and SAP PM adapters); the lakehouse with dataset branching and lineage (built; dbt and incremental sync to come); access control on reads (built).
 - **Phase 3 (in progress, paused for Phase 4):** the Workshop UI. Built: ontology explorer, objects with live series, triage queues from rules in packs, map, actions, approval queue, audit log, and traceability views for builds and requirements. Still to do: live updates instead of polling, timeline view across objects, the 3D view (CesiumJS).
-- **Hardening, alongside the phases (done):** telemetry contract v1 frozen with a strict bridge, broker logins, ACLs and TLS, 4 telemetry partitions with two sinks, and `policy_context` for gate policies.
+- **Hardening, alongside the phases (done):** telemetry contract v1 frozen with a strict bridge, broker logins, ACLs and TLS, 4 telemetry partitions with two sinks, and `policy_context` for gate policies, with `follow` for linked objects two hops deep.
 - **Phase 4 (in progress):** built: governed AI agents that propose from triage queues on a local model. Next: predictive models bound to object types, what-if simulation, external anchoring of the audit chain.
 
 ## Security notes for the local stack

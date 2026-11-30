@@ -35,6 +35,7 @@ from s2_ontology.db.models import (
     AuditOutcome,
     ExecutionStatus,
     LifecycleStatus,
+    ObjectType,
     WritebackOutbox,
 )
 from s2_ontology.domain import audit, objects, registry
@@ -248,6 +249,53 @@ def _context_snapshot(
             "properties": snapshot.properties,
             "links": links,
         }
+        if ref.get("follow"):
+            budget = _Budget(FOLLOW_TOTAL_LIMIT)
+            followed: dict[str, list[dict[str, Any]]] = {}
+            for link, onward in ref["follow"].items():
+                followed[link] = _follow(session, object_type, snapshot.primary_key, link, onward, budget)
+            out[name]["followed"] = followed
+            out[name]["truncated"] = budget.truncated
+    return out
+
+
+# Limits on what `follow` loads for one context object: per link list, and in all.
+# Reaching either sets `truncated`, so the policy knows it was not shown everything.
+FOLLOW_LIST_LIMIT = 100
+FOLLOW_TOTAL_LIMIT = 500
+
+
+class _Budget:
+    def __init__(self, total: int) -> None:
+        self.left = total
+        self.truncated = False
+
+
+def _follow(
+    session: Session, object_type: ObjectType, key: str, link: str, onward: list[str], budget: _Budget
+) -> list[dict[str, Any]]:
+    """The objects at the far end of `link`, whole, each with the links in `onward` followed one hop."""
+    far_type, found = objects.linked(session, object_type, key, link, limit=FOLLOW_LIST_LIMIT + 1)
+    if len(found) > FOLLOW_LIST_LIMIT:
+        found = found[:FOLLOW_LIST_LIMIT]
+        budget.truncated = True
+    out: list[dict[str, Any]] = []
+    for f in found:
+        if budget.left <= 0:
+            budget.truncated = True
+            break
+        budget.left -= 1
+        item = objects.to_out(far_type, *f)
+        entry: dict[str, Any] = {
+            "object_type": item.object_type,
+            "primary_key": item.primary_key,
+            "properties": item.properties,
+        }
+        if onward:
+            entry["followed"] = {
+                second: _follow(session, far_type, item.primary_key, second, [], budget) for second in onward
+            }
+        out.append(entry)
     return out
 
 

@@ -316,7 +316,11 @@ def _upsert_action_type(
         "edits": [edit.model_dump(mode="json") for edit in spec.edits],
         "writeback": [w.model_dump(mode="json") for w in spec.writeback],
         "policy_path": spec.policy_path,
-        "policy_context": {name: ref.model_dump(mode="json") for name, ref in spec.policy_context.items()},
+        # An empty `follow` is left out, so action types stored before it existed re-apply unchanged.
+        "policy_context": {
+            name: ref.model_dump(mode="json", exclude={"follow"} if not ref.follow else None)
+            for name, ref in spec.policy_context.items()
+        },
         "requires_approval": spec.requires_approval,
         "agent_access": spec.agent_access,
         "status": LifecycleStatus.ACTIVE,
@@ -381,16 +385,31 @@ def _check_action(session: Session, spec: ActionTypeIn, where: str, hint: str) -
         for link in ref.links:
             if not _has_link(session, object_type, link):
                 raise Invalid(f"{step}: {ref.object_type} has no link '{link}'")
+        for link, onward in ref.follow.items():
+            far = _far_type(session, object_type, link)
+            if far is None:
+                raise Invalid(f"{step}: {ref.object_type} has no link '{link}'")
+            for second in onward:
+                if _far_type(session, far, second) is None:
+                    raise Invalid(f"{step}: {far.api_name} (via '{link}') has no link '{second}'")
+
+
+def _far_type(session: Session, object_type: ObjectType, name: str) -> ObjectType | None:
+    """The object type at the far end of a forward or reverse link name, or None."""
+    forward = find_link_type(session, object_type, name)
+    if forward is not None:
+        return get_object_type(session, forward.target_object_type.api_name)
+    reverse = session.scalar(
+        select(LinkType).where(
+            LinkType.target_object_type_id == object_type.id, LinkType.reverse_api_name == name
+        )
+    )
+    return get_object_type(session, reverse.source_object_type.api_name) if reverse is not None else None
 
 
 def _has_link(session: Session, object_type: ObjectType, name: str) -> bool:
     """True if `name` is a forward or reverse link name as seen from `object_type`."""
-    if find_link_type(session, object_type, name) is not None:
-        return True
-    reverse = select(LinkType).where(
-        LinkType.target_object_type_id == object_type.id, LinkType.reverse_api_name == name
-    )
-    return session.scalar(reverse) is not None
+    return _far_type(session, object_type, name) is not None
 
 
 # --------------------------------------------------------------------------- #

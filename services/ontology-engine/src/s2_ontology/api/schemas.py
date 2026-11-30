@@ -147,11 +147,19 @@ class PolicyContextRef(_In):
 
     The policy sees it as `input.context.<name>`: its properties and, for each listed
     link, the primary keys at the far end. It is null when the object does not exist.
+
+    `follow` shows the policy linked objects whole, not just their keys: for each link
+    named, the objects at the far end with their properties, and from each of those the
+    objects at the far end of the links listed against it. Two hops at most, for example
+    `{"subsystems": ["anomalies"], "registrations": []}`. The policy sees them under
+    `followed`, and `truncated` is true when a limit cut a list short, so a policy can
+    refuse rather than judge from part of the record.
     """
 
     object_type: PascalName
     key: str  # primary key; may reference inputs as `{{ params.<name> }}`
     links: list[CamelName] = Field(default_factory=list)  # forward or reverse names
+    follow: dict[CamelName, list[CamelName]] = Field(default_factory=dict)
 
 
 class ActionTypeIn(_In):

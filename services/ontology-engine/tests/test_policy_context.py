@@ -60,6 +60,14 @@ PACK: dict[str, Any] = {
                 {"api_name": "verdict", "display_name": "V", "data_type": "string"},
             ],
         },
+        {
+            "api_name": "Finding",
+            "display_name": "Finding",
+            "properties": [
+                _key("findingId"),
+                {"api_name": "severity", "display_name": "S", "data_type": "string"},
+            ],
+        },
     ],
     "link_types": [
         {
@@ -70,7 +78,16 @@ PACK: dict[str, Any] = {
             "source_object_type": "Run",
             "target_object_type": "Build",
             "cardinality": "many_to_one",
-        }
+        },
+        {
+            "api_name": "foundIn",
+            "display_name": "Found in",
+            "reverse_api_name": "findings",
+            "reverse_display_name": "Findings",
+            "source_object_type": "Finding",
+            "target_object_type": "Run",
+            "cardinality": "many_to_one",
+        },
     ],
     "action_types": [
         {
@@ -92,7 +109,12 @@ PACK: dict[str, Any] = {
             ],
             "policy_context": {
                 "run": {"object_type": "Run", "key": "{{ params.runId }}", "links": ["testsBuild"]},
-                "builds": {"object_type": "Build", "key": "{{ params.buildId }}", "links": ["testRuns"]},
+                "builds": {
+                    "object_type": "Build",
+                    "key": "{{ params.buildId }}",
+                    "links": ["testRuns"],
+                    "follow": {"testRuns": ["findings"]},
+                },
             },
         }
     ],
@@ -187,3 +209,100 @@ def test_the_context_is_part_of_the_action_type(client: TestClient, auth: Auth) 
     assert listed.status_code == 200, listed.text
     (action,) = [a for a in listed.json() if a["api_name"] == "promoteBuild"]
     assert action["policy_context"]["run"]["links"] == ["testsBuild"]
+
+
+def _link(client: TestClient, admin: dict[str, str], path: str, target: str) -> None:
+    response = client.post(path, json={"target_primary_key": target}, headers=admin)
+    assert response.status_code == 204, response.text
+
+
+def test_followed_links_show_whole_objects_two_hops_deep(recorded: tuple, auth: Auth) -> None:
+    client, opa = recorded
+    admin = auth("ontology-admin")
+    assert _apply(client, auth, PACK).status_code == 200
+    client.put("/v1/objects/Build/B10", json={"properties": {"status": "NEW"}}, headers=admin)
+    client.put("/v1/objects/Run/R10", json={"properties": {"verdict": "FAIL"}}, headers=admin)
+    client.put("/v1/objects/Finding/F10", json={"properties": {"severity": "HIGH"}}, headers=admin)
+    _link(client, admin, "/v1/objects/Run/R10/links/testsBuild", "B10")
+    _link(client, admin, "/v1/objects/Finding/F10/links/foundIn", "R10")
+
+    opa.inputs.clear()
+    response = client.post(
+        "/v1/actions/promoteBuild/apply",
+        json={"parameters": {"buildId": "B10", "runId": "R10"}},
+        headers=auth("operator"),
+    )
+    assert response.status_code == 200, response.text
+    builds = opa.inputs[-1]["context"]["builds"]
+    assert builds["followed"] == {
+        "testRuns": [
+            {
+                "object_type": "Run",
+                "primary_key": "R10",
+                "properties": {"runId": "R10", "verdict": "FAIL"},
+                "followed": {
+                    "findings": [
+                        {
+                            "object_type": "Finding",
+                            "primary_key": "F10",
+                            "properties": {"findingId": "F10", "severity": "HIGH"},
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    assert builds["truncated"] is False
+    assert "followed" not in opa.inputs[-1]["context"]["run"]  # only where asked for
+
+
+def test_a_list_cut_short_says_so(recorded: tuple, auth: Auth, monkeypatch: pytest.MonkeyPatch) -> None:
+    from s2_ontology.domain import actions
+
+    client, opa = recorded
+    admin = auth("ontology-admin")
+    assert _apply(client, auth, PACK).status_code == 200
+    client.put("/v1/objects/Build/B11", json={"properties": {"status": "NEW"}}, headers=admin)
+    for run in ("R11a", "R11b"):
+        client.put(f"/v1/objects/Run/{run}", json={"properties": {"verdict": "PASS"}}, headers=admin)
+        _link(client, admin, f"/v1/objects/Run/{run}/links/testsBuild", "B11")
+
+    monkeypatch.setattr(actions, "FOLLOW_LIST_LIMIT", 1)
+    opa.inputs.clear()
+    client.post(
+        "/v1/actions/promoteBuild/apply",
+        json={"parameters": {"buildId": "B11", "runId": "R11a"}},
+        headers=auth("operator"),
+    )
+    builds = opa.inputs[-1]["context"]["builds"]
+    assert [r["primary_key"] for r in builds["followed"]["testRuns"]] == ["R11a"]
+    assert builds["truncated"] is True
+
+
+@pytest.mark.parametrize(
+    ("follow", "message"),
+    [
+        ({"nope": []}, "Build has no link 'nope'"),
+        ({"testRuns": ["nope"]}, "Run (via 'testRuns') has no link 'nope'"),
+    ],
+)
+def test_a_follow_that_could_never_resolve_is_refused(
+    client: TestClient, auth: Auth, follow: dict[str, list[str]], message: str
+) -> None:
+    pack = copy.deepcopy(PACK)
+    pack["action_types"][0]["policy_context"]["builds"]["follow"] = follow
+    response = _apply(client, auth, pack)
+    assert response.status_code == 422, response.text
+    assert message in response.text
+
+
+def test_a_context_without_follow_is_stored_as_before(client: TestClient, auth: Auth) -> None:
+    # Action types stored before `follow` existed must re-apply unchanged, not take a new version.
+    pack = copy.deepcopy(PACK)
+    del pack["action_types"][0]["policy_context"]["builds"]["follow"]
+    assert _apply(client, auth, pack).status_code == 200
+    again = _apply(client, auth, pack)
+    assert "ActionType:promoteBuild" in again.json()["unchanged"]
+    listed = client.get("/v1/ontology/action-types", headers=auth("viewer")).json()
+    (action,) = [a for a in listed if a["api_name"] == "promoteBuild"]
+    assert "follow" not in action["policy_context"]["builds"]

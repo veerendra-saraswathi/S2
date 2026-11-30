@@ -35,6 +35,18 @@ policy_context:
   run: {object_type: TestRun, key: "{{ params.testRunId }}", links: [testsBuild]}
 ```
 
+When a policy needs the linked objects themselves, not only their keys, an entry may also declare `follow`: a map from a link name to the links to follow one hop further from each object found there. Two hops at most. The policy then sees `followed: {<link>: [{object_type, primary_key, properties, followed?}]}`, and `truncated`. `truncated` is true when more than 100 objects sat behind one link, or more than 500 in all, and the list was cut short; a policy should refuse then rather than judge from part of the record. A follow that names an unknown link, at either hop, is refused at registration. An entry without `follow` looks exactly as before.
+
+```yaml
+policy_context:
+  drone:
+    object_type: CommercialDrone
+    key: "{{ params.droneId }}"
+    follow:
+      registrations: []            # the registrations, with their properties
+      subsystems: [anomalies]      # each subsystem, and the anomalies attributed to it
+```
+
 Reasons in `deny` are returned to the caller and written to the audit log, so write them for a person.
 
 The baseline (`common.rego`) requires the `operator` role to request and the `approver` role to approve, forbids approving your own request, lets AI agents only propose actions that are both approval-gated and marked `agent_access: propose`, and never lets an agent approve.

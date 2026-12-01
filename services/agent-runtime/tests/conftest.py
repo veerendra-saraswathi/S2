@@ -42,12 +42,15 @@ def database() -> Iterator[dict[str, str]]:
     admin_url = os.environ.get("S2_TEST_ADMIN_URL")
     if not admin_url:
         pytest.skip("set S2_TEST_ADMIN_URL to run the end-to-end tests")
+    # The same role and password as the other suites: whichever suite runs first creates
+    # s2_app, and the rest log in with it (CI sets S2_TEST_APP_PASSWORD=s2_app_ci).
+    app_password = os.environ.get("S2_TEST_APP_PASSWORD", "s2_app_dev")
     name = f"s2_agent_test_{uuid.uuid4().hex[:10]}"
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     with admin.connect() as connection:
         connection.execute(text(f'CREATE DATABASE "{name}"'))
         if not connection.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = 's2_app'")):
-            connection.execute(text("CREATE ROLE s2_app LOGIN PASSWORD 's2_app_dev'"))
+            connection.execute(text(f"CREATE ROLE s2_app LOGIN PASSWORD '{app_password}'"))
     owner = make_url(admin_url).set(database=name)
     config = Config(str(ENGINE_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ENGINE_ROOT / "migrations"))
@@ -64,7 +67,7 @@ def database() -> Iterator[dict[str, str]]:
                 "PRIMARY KEY (tenant_id, object_type, object_pk, metric, time))"
             )
         )
-    app_dsn = owner.set(username="s2_app", password="s2_app_dev").render_as_string(hide_password=False)
+    app_dsn = owner.set(username="s2_app", password=app_password).render_as_string(hide_password=False)
     try:
         yield {"owner": owner_dsn, "app": app_dsn}
     finally:

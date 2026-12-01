@@ -110,6 +110,29 @@ dev-agent-client: ## One-time, for a stack created before the agent: add its ser
 		echo "done: the agent proposes as service-account-s2-agent, on behalf of supervisor"' \
 		< deploy/docker-compose/keycloak-clients/s2-agent.json
 
+KCADM_LOGIN = K=/opt/keycloak/bin/kcadm.sh; $$K config credentials --server http://localhost:8080 --realm master --user "$$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null
+
+dev-s1aip-client: ## One-time, for a stack created before S.1aip proposals: add the s1aip token-exchange client and let user tokens reach it
+	$(COMPOSE) exec -T keycloak bash -c '\
+		set -e; $(KCADM_LOGIN); \
+		if [ -z "$$($$K get clients -r s2 -q clientId=s1aip --fields id --format csv --noquotes)" ]; then \
+			$$K create clients -r s2 -f - >/dev/null; echo "created client s1aip"; \
+		else cat >/dev/null; echo "client s1aip already exists"; fi' \
+		< deploy/docker-compose/keycloak-clients/s1aip.json
+	$(COMPOSE) exec -T keycloak bash -c '\
+		set -e; $(KCADM_LOGIN); mapper=$$(cat); \
+		for c in s2-cli s2-workshop; do \
+			id=$$($$K get clients -r s2 -q clientId=$$c --fields id --format csv --noquotes); \
+			if $$K get clients/$$id/protocol-mappers/models -r s2 --fields name --format csv --noquotes | grep -qx audience-s1aip; then \
+				echo "$$c: audience-s1aip already there"; \
+			else \
+				echo "$$mapper" | $$K create clients/$$id/protocol-mappers/models -r s2 -f - >/dev/null; \
+				echo "$$c: added audience-s1aip"; \
+			fi; \
+		done; \
+		echo "done: S.1aip can exchange a person token for an agent token on behalf of that person"' \
+		< deploy/docker-compose/keycloak-clients/audience-s1aip-mapper.json
+
 agent-once: ## Run the agent once: read the triage queues, investigate, propose (needs Ollama on this Mac)
 	@$(COMPOSE) --profile agents build --quiet agent
 	@$(COMPOSE) --profile agents run --rm --no-deps agent python -m s2_agents once $(ARGS)

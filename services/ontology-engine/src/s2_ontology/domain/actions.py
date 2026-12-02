@@ -19,11 +19,11 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
-from sqlalchemy import select, text
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from s2_common import policy_bundle
@@ -38,6 +38,7 @@ from s2_ontology.db.models import (
     ExecutionStatus,
     LifecycleStatus,
     ObjectType,
+    PropertyDataType,
     WritebackOutbox,
 )
 from s2_ontology.domain import audit, objects, registry
@@ -119,6 +120,8 @@ def request(
     parameters: dict[str, Any],
     idempotency_key: str,
     rationale: str | None = None,
+    *,
+    telemetry: Engine | None = None,
 ) -> tuple[ActionExecution, bool]:
     """Run an action, or queue it for approval. Returns (execution, replayed)."""
     rationale = (rationale or "").strip() or None
@@ -140,7 +143,9 @@ def request(
         return previous, True
 
     _validate_parameters(action, parameters)
-    decision, policy = _decide(session, opa, principal, action, parameters, stage="request")
+    decision, policy = _decide(
+        session, opa, principal, action, parameters, stage="request", telemetry=telemetry
+    )
 
     execution = ActionExecution(
         tenant_id=principal.tenant_id,
@@ -222,7 +227,11 @@ def _target_snapshot(
 
 
 def _context_snapshot(
-    session: Session, action: ActionType, parameters: dict[str, Any]
+    session: Session,
+    action: ActionType,
+    parameters: dict[str, Any],
+    tenant_id: uuid.UUID | None = None,
+    telemetry: Engine | None = None,
 ) -> dict[str, dict[str, Any] | None]:
     """The objects the action type declares in `policy_context`, as the policy will see them.
 
@@ -263,12 +272,105 @@ def _context_snapshot(
                 followed[link] = _follow(session, object_type, snapshot.primary_key, link, onward, budget)
             out[name]["followed"] = followed
             out[name]["truncated"] = budget.truncated
+        if ref.get("series"):
+            out[name]["series"] = {
+                label: _series_summary(
+                    telemetry, tenant_id, object_type, snapshot.primary_key, window, parameters
+                )
+                for label, window in ref["series"].items()
+            }
     for name, ref in (action.policy_context or {}).items():
         if out.get(name) is not None and ref.get("covered_by"):
             inner = instances[name]
             out[name]["covered_by"] = {
                 other: _covered_by(session, inner, instances.get(other)) for other in ref["covered_by"]
             }
+    return out
+
+
+# The longest window a series summary reads: a day of telemetry at 10 Hz is under a million
+# points, summarised in the database.
+SERIES_WINDOW_LIMIT_S = 24 * 3600
+
+_SERIES_SUMMARY = text(
+    """
+    SELECT count(*) AS n, min(value) AS lo, max(value) AS hi, min(time) AS first_at, max(time) AS last_at,
+           count(*) FILTER (WHERE value > :above) AS above_n,
+           min(time) FILTER (WHERE value > :above) AS above_first,
+           max(time) FILTER (WHERE value > :above) AS above_last
+      FROM telemetry.reading
+     WHERE tenant_id = :tenant AND object_type = :object_type AND object_pk = :object_pk
+       AND metric = :metric AND time >= :start AND time < :end AND value IS NOT NULL
+    """
+)
+
+
+def _rfc3339(t: datetime | None) -> str | None:
+    if t is None:
+        return None
+    return t.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _series_summary(
+    telemetry: Engine | None,
+    tenant_id: uuid.UUID | None,
+    object_type: ObjectType,
+    key: str,
+    window: dict[str, Any],
+    parameters: dict[str, Any],
+) -> dict[str, Any] | None:
+    """One `series` window of a context object, summarised from the telemetry store.
+
+    None (unknown) when there is no store, the window cannot be rendered or parsed, runs
+    backwards, or is longer than SERIES_WINDOW_LIMIT_S.
+    """
+    if telemetry is None or tenant_id is None:
+        return None
+    prop = next((p for p in object_type.properties if p.api_name == window["property"]), None)
+    if prop is None or prop.data_type != PropertyDataType.TIMESERIES:
+        return None
+    try:
+        start = datetime.fromisoformat(str(render(window["start"], parameters)).replace("Z", "+00:00"))
+        end = datetime.fromisoformat(str(render(window["end"], parameters)).replace("Z", "+00:00"))
+    except (TemplateError, ValueError):
+        return None
+    if start.tzinfo is None or end.tzinfo is None:
+        return None
+    start += timedelta(seconds=window.get("start_offset_s") or 0)
+    end += timedelta(seconds=window.get("end_offset_s") or 0)
+    if not start < end or (end - start).total_seconds() > SERIES_WINDOW_LIMIT_S:
+        return None
+    above = window.get("above")
+    with telemetry.connect() as connection:
+        row = connection.execute(
+            _SERIES_SUMMARY,
+            {
+                "tenant": tenant_id,
+                "object_type": object_type.api_name,
+                "object_pk": key,
+                "metric": (prop.binding or {}).get("metric"),
+                "start": start,
+                "end": end,
+                "above": above if above is not None else float("inf"),
+            },
+        ).one()
+    out: dict[str, Any] = {
+        "property": window["property"],
+        "start": _rfc3339(start),
+        "end": _rfc3339(end),
+        "count": row.n,
+        "min": row.lo,
+        "max": row.hi,
+        "first_at": _rfc3339(row.first_at),
+        "last_at": _rfc3339(row.last_at),
+    }
+    if above is not None:
+        out["above"] = {
+            "threshold": above,
+            "count": row.above_n,
+            "first_at": _rfc3339(row.above_first),
+            "last_at": _rfc3339(row.above_last),
+        }
     return out
 
 
@@ -339,6 +441,7 @@ def _decide(
     stage: str,
     requested_by: str | None = None,
     requested_on_behalf_of: str | None = None,
+    telemetry: Engine | None = None,
 ) -> tuple[Decision, dict[str, str]]:
     """Ask the action's policy, keeping the input it was asked on.
 
@@ -366,7 +469,7 @@ def _decide(
         "parameters": parameters,
         "target": _target_snapshot(session, action, parameters),
         # Objects the action type names beyond its target (`policy_context`); {} when none.
-        "context": _context_snapshot(session, action, parameters),
+        "context": _context_snapshot(session, action, parameters, principal.tenant_id, telemetry),
     }
     body = encode_input(policy_input)
     policy = {"path": action.policy_path, "input": input_digest(body)}
@@ -581,7 +684,12 @@ def _pending(session: Session, execution_id: uuid.UUID) -> ActionExecution:
 
 
 def approve(
-    session: Session, opa: OpaClient, principal: Principal, execution_id: uuid.UUID
+    session: Session,
+    opa: OpaClient,
+    principal: Principal,
+    execution_id: uuid.UUID,
+    *,
+    telemetry: Engine | None = None,
 ) -> ActionExecution:
     """Approve and run a pending execution.
 
@@ -598,6 +706,7 @@ def approve(
         principal,
         action,
         execution.parameters,
+        telemetry=telemetry,
         stage="approval",
         requested_by=execution.actor_id,
         requested_on_behalf_of=execution.on_behalf_of,

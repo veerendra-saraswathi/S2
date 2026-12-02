@@ -316,12 +316,13 @@ def _upsert_action_type(
         "edits": [edit.model_dump(mode="json") for edit in spec.edits],
         "writeback": [w.model_dump(mode="json") for w in spec.writeback],
         "policy_path": spec.policy_path,
-        # Empty `follow` and `covered_by` are left out, so action types stored before they
-        # existed re-apply unchanged.
+        # Empty `follow`, `covered_by` and `series` are left out, so action types stored before
+        # they existed re-apply unchanged.
         "policy_context": {
             name: ref.model_dump(
                 mode="json",
-                exclude={field for field in ("follow", "covered_by") if not getattr(ref, field)} or None,
+                exclude={field for field in ("follow", "covered_by", "series") if not getattr(ref, field)}
+                or None,
             )
             for name, ref in spec.policy_context.items()
         },
@@ -362,6 +363,7 @@ def _check_action(session: Session, spec: ActionTypeIn, where: str, hint: str) -
         [edit.model_dump() for edit in spec.edits]
         + [w.model_dump() for w in spec.writeback]
         + [ref.key for ref in spec.policy_context.values()]
+        + [[w.start, w.end] for ref in spec.policy_context.values() for w in ref.series.values()]
     )
     undeclared = sorted(referenced_params(templated) - set(spec.parameters.get("properties") or {}))
     if undeclared:
@@ -393,6 +395,13 @@ def _check_action(session: Session, spec: ActionTypeIn, where: str, hint: str) -
             if other == name or other not in spec.policy_context:
                 raise Invalid(
                     f"{step}: covered_by names '{other}', which is not another entry of this policy_context"
+                )
+        for label, window in ref.series.items():
+            prop = next((p for p in object_type.properties if p.api_name == window.property), None)
+            if prop is None or prop.data_type != PropertyDataType.TIMESERIES:
+                raise Invalid(
+                    f"{step}: series '{label}' names {window.property},"
+                    f" not a time series of {ref.object_type}"
                 )
         for link, onward in ref.follow.items():
             far = _far_type(session, object_type, link)

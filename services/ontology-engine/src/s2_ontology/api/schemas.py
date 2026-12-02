@@ -142,6 +142,31 @@ class WritebackSpec(_In):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class SeriesWindow(_In):
+    """A summary of one of a context object's time-series properties over a window.
+
+    S2 computes it from its own telemetry store, so a policy can judge on what the object
+    reported rather than on figures the caller supplies. The window is [start + start_offset_s,
+    end + end_offset_s), where `start` and `end` are RFC 3339 times, usually from the action's
+    parameters (`{{ params.takeoffAt }}`). The policy sees, under `series.<name>`:
+
+        {"start": ..., "end": ..., "count": n, "min": x, "max": y, "first_at": t, "last_at": t,
+         "above": {"threshold": a, "count": n, "first_at": t, "last_at": t}}
+
+    `above` (only when `above` is set) counts the points strictly above it and gives the first
+    and last. The entry is null when the window cannot be read, is backwards, or is longer
+    than SERIES_WINDOW_LIMIT_S, or when no telemetry store is configured: unknown, which a
+    policy should refuse on.
+    """
+
+    property: CamelName
+    start: str
+    end: str
+    start_offset_s: float = 0
+    end_offset_s: float = 0
+    above: float | None = None
+
+
 class PolicyContextRef(_In):
     """An object an action's parameters name, shown to its policy beside the target.
 
@@ -167,6 +192,8 @@ class PolicyContextRef(_In):
     # The policy sees `covered_by: {<entry>: true | false | null}`, computed in PostGIS
     # (ST_CoveredBy); null when either object or geometry is missing.
     covered_by: list[CamelName] = Field(default_factory=list)
+    # Summaries of this object's time-series properties over windows, computed by S2.
+    series: dict[CamelName, SeriesWindow] = Field(default_factory=dict)
 
 
 class ActionTypeIn(_In):

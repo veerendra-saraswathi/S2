@@ -45,6 +45,18 @@ policy_context:
   flight: {object_type: Flight, key: "{{ params.flightId }}"}
 ```
 
+An entry may also ask, in `series`, for summaries of the object's time-series properties over windows, computed by S2 from its telemetry store. A policy can then judge on what the object reported, not on figures the caller supplies. Each window is `[start + start_offset_s, end + end_offset_s)`, where `start` and `end` are RFC 3339 times, usually from the parameters. The policy sees `series: {<label>: {property, start, end, count, min, max, first_at, last_at, above?}}`. `above` appears when the window sets a threshold: it gives the count of points strictly above it and the first and last. A summary is `null` when there is no telemetry store, or the window can't be rendered or parsed, has no zone, runs backwards, or is longer than a day. A policy should refuse on `null`. A `series` that names anything but a time series of the entry's type is refused at registration. S1.a's closing policy uses it to judge a flight on the drone's height as S2 holds it:
+
+```yaml
+policy_context:
+  drone:
+    object_type: CommercialDrone
+    key: "{{ params.droneId }}"
+    series:
+      flown:  {property: relativeAltitude, start: "{{ params.takeoffAt }}", end: "{{ params.landedAt }}", end_offset_s: 1, above: 1.0}
+      before: {property: relativeAltitude, start: "{{ params.takeoffAt }}", end: "{{ params.takeoffAt }}", start_offset_s: -120, above: 1.0}
+```
+
 An object's positions, as its telemetry reported them, are read with `GET /v1/objects/{type}/{key}/positions?start=&end=&limit=` (newest `limit` in the window, oldest first). It serves types that declare a geopoint property, and that property's markings decide who may read them.
 
 ```yaml

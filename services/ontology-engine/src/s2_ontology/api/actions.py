@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from s2_common.auth import Principal
@@ -44,6 +44,7 @@ def _respond(session: Session, execution: ActionExecution) -> ActionExecutionOut
     responses={202: {"model": ActionExecutionOut, "description": "Awaiting approval"}},
 )
 def apply_action(
+    request: Request,
     api_name: str,
     body: ActionRequest,
     response: Response,
@@ -54,7 +55,14 @@ def apply_action(
 ) -> ActionExecutionOut:
     key = idempotency_key or str(uuid.uuid4())
     execution, replayed = actions.request(
-        session, opa, principal, api_name, body.parameters, key, rationale=body.rationale
+        session,
+        opa,
+        principal,
+        api_name,
+        body.parameters,
+        key,
+        rationale=body.rationale,
+        telemetry=request.app.state.telemetry_engine,
     )
     if replayed:
         response.headers["Idempotent-Replay"] = "true"
@@ -106,12 +114,16 @@ def get_execution(
     description="The action's policy is evaluated again, with the approver as actor and the current state.",
 )
 def approve_execution(
+    request: Request,
     execution_id: uuid.UUID,
     principal: Principal = Depends(get_principal),
     session: Session = Depends(get_session),
     opa: OpaClient = Depends(get_opa),
 ) -> ActionExecutionOut:
-    return _respond(session, actions.approve(session, opa, principal, execution_id))
+    return _respond(
+        session,
+        actions.approve(session, opa, principal, execution_id, telemetry=request.app.state.telemetry_engine),
+    )
 
 
 @router.post("/action-executions/{execution_id}/reject", response_model=ActionExecutionOut)

@@ -469,6 +469,14 @@ class InclusionProofs(BaseModel):
     proofs: list[InclusionProof]
 
 
+class ConsistencyProof(BaseModel):
+    first: int
+    second: int
+    first_root: str
+    second_root: str
+    path: list[str]  # RFC 9162 2.1.4; empty when first == second
+
+
 class AuditVerification(BaseModel):
     entries: int
     verified: bool

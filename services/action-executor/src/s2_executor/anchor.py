@@ -14,6 +14,12 @@ Every `anchor_interval_s`, for each tenant whose chain has grown since its last 
    bucket's owner included, can delete or change that version before then;
 5. record what it wrote, and where, in `ontology.audit_anchor`.
 
+Each document after a tenant's first names the anchor before it (its size and root) and
+carries a consistency proof from that tree to its own (RFC 9162 2.1.4): Crosby and
+Wallach's incremental proof. Anyone holding only the documents in the bucket can then check
+that every anchor extends the one before, so the anchored history only ever grew, without
+the chain and without trusting the database or this anchorer.
+
 An entry can then be proven to be in the chain with an inclusion proof against an anchor
 (GET /v1/audit/proofs), without the rest of the chain and without trusting the database.
 The bucket must be one S2's operators cannot rewrite: on the Compose stack it is the local
@@ -32,11 +38,11 @@ from typing import Any, Protocol
 
 import psycopg
 
-from s2_common.merkle import leaf_hash, root
+from s2_common.merkle import consistency_proof, leaf_hash, root, verify_consistency
 
 log = logging.getLogger("s2.executor.anchor")
 
-FORMAT = "s2-audit-anchor/1"
+FORMAT = "s2-audit-anchor/2"  # /2 adds `previous`; /1 documents have none
 GENESIS = bytes(32)
 
 
@@ -111,9 +117,25 @@ class Anchor:
     retain_until: datetime
 
 
-def document(tenant_id: uuid.UUID, tree_size: int, tree_root: bytes, head_hash: bytes, at: datetime) -> bytes:
+@dataclass(frozen=True)
+class Previous:
+    """The anchor before this one, and the proof that this one's tree extends it."""
+
+    tree_size: int
+    root: bytes
+    consistency: list[bytes]
+
+
+def document(
+    tenant_id: uuid.UUID,
+    tree_size: int,
+    tree_root: bytes,
+    head_hash: bytes,
+    at: datetime,
+    previous: Previous | None = None,
+) -> bytes:
     """The anchor as written to the bucket: sorted keys, compact, UTF-8."""
-    doc = {
+    doc: dict[str, Any] = {
         "format": FORMAT,
         "tenant_id": str(tenant_id),
         "tree_size": tree_size,
@@ -121,6 +143,12 @@ def document(tenant_id: uuid.UUID, tree_size: int, tree_root: bytes, head_hash: 
         "head_hash": head_hash.hex(),
         "anchored_at": at.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
     }
+    if previous is not None:
+        doc["previous"] = {
+            "tree_size": previous.tree_size,
+            "root": previous.root.hex(),
+            "consistency": [h.hex() for h in previous.consistency],
+        }
     return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -192,8 +220,14 @@ class Anchorer:
             raise ChainBroken(f"the first {last_size} entries no longer give the root anchored for them")
 
         tree_root = root(leaves)
+        previous = None
+        if last_root is not None:
+            proof = consistency_proof(last_size, leaves)
+            if not verify_consistency(last_size, head, last_root, tree_root, proof):
+                raise ChainBroken(f"the tree of {head} does not extend the anchored tree of {last_size}")
+            previous = Previous(last_size, last_root, proof)
         now = datetime.now(UTC)
-        body = document(tenant_id, head, tree_root, hashes[-1], now)
+        body = document(tenant_id, head, tree_root, hashes[-1], now, previous)
         key = f"{self.prefix}{tenant_id}/{head:012d}.json"
         retain_until = now + self.retention
         version = self.store.put(key, body, retain_until)

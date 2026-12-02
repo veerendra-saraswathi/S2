@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 import pytest
 
-from s2_common.merkle import inclusion_proof, leaf_hash, root, verify_inclusion
+from s2_common.merkle import inclusion_proof, leaf_hash, root, verify_consistency, verify_inclusion
 from s2_executor.anchor import FORMAT, Anchorer
 
 
@@ -86,6 +86,15 @@ def test_anchors_the_merkle_root_of_a_grown_chain_once(
     assert later.tree_size == 8
     leaves = [leaf_hash(h) for h in chain(owner, tenant)]
     assert verify_inclusion(2, 8, leaves[2], inclusion_proof(2, leaves), later.root)
+
+    # The first anchor has nothing before it; the later one names it and proves it extends
+    # it, from the two documents alone (what an auditor reading the bucket holds).
+    assert "previous" not in doc
+    linked = json.loads(later.body)["previous"]
+    assert linked["tree_size"] == 5 and linked["root"] == doc["root"]
+    assert verify_consistency(
+        5, 8, bytes.fromhex(doc["root"]), later.root, [bytes.fromhex(h) for h in linked["consistency"]]
+    )
 
 
 def test_a_rewritten_chain_is_not_anchored(

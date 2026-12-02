@@ -83,8 +83,14 @@ in `seq` order, nodes `SHA-256(0x01 || left || right)`, split at the largest pow
 below the size. The anchor document, as written:
 
 ```json
-{"anchored_at":"...","format":"s2-audit-anchor/1","head_hash":"...","root":"...","tenant_id":"...","tree_size":13703}
+{"anchored_at":"...","format":"s2-audit-anchor/2","head_hash":"...",
+ "previous":{"consistency":["...","..."],"root":"...","tree_size":13703},
+ "root":"...","tenant_id":"...","tree_size":13763}
 ```
+
+`previous` is the tenant's anchor before this one, and `consistency` the proof (RFC 9162
+2.1.4) that this tree extends it. A tenant's first anchor has none, nor do anchors written
+before format `/2`.
 
 `GET /v1/audit/anchors` lists them; `GET /v1/audit/proofs?tree_size=N&seq=...` returns each
 entry's hash and its audit path (RFC 9162) in the tree of the first `N` entries.
@@ -92,6 +98,23 @@ entry's hash and its audit path (RFC 9162) in the tree of the first `N` entries.
 reaches an anchor's root was in the chain when that anchor was written, and since the
 anchor can't be changed, the chain can't since have been rewritten to drop or alter it
 without the next anchor failing.
+
+### The anchored history only grows
+
+The anchorer's own check (step 2) runs on what the database shows it. The links let anyone
+check it without either. This is the history tree of Crosby and Wallach ("Efficient Data
+Structures for Tamper-Evident Logging", USENIX Security 2009): each anchor is a commitment to
+a version of the log, and a consistency proof, their incremental proof, shows a later
+version holds an earlier one unchanged, in about log2(n) hashes. Walking a tenant's
+anchors in the bucket in order and checking each link (S1.a's
+`tools/evidence/check_history.py`) shows that no anchored entry was ever dropped or changed
+between anchors. If the anchorer were made to write a root for a rewritten chain, its link
+would fail there, even though the bucket accepted it.
+
+`GET /v1/audit/consistency?first=M&second=N` gives the proof between any two sizes, for
+anchors without a link (format `/1`) or for an auditor who kept an older anchor of their
+own. The proof is checked against roots the auditor already holds, so S2 is not trusted
+for it.
 
 That holds only if the bucket is out of reach of whoever could rewrite the database: a
 bucket in another account, under another administrator. On the Compose stack it is the

@@ -23,6 +23,7 @@ from s2_ontology.api.schemas import (
     AuditAnchorOut,
     AuditEntryOut,
     AuditVerification,
+    ConsistencyProof,
     InclusionProof,
     InclusionProofs,
 )
@@ -227,4 +228,42 @@ def get_proofs(
             )
             for s in sorted(set(seq))
         ],
+    )
+
+
+@router.get(
+    "/consistency",
+    response_model=ConsistencyProof,
+    summary="Prove the chain's first `first` entries are a prefix of its first `second`",
+    description=(
+        "The Merkle consistency proof (RFC 9162 2.1.4) from the tree of the first `first` entry"
+        " hashes to the tree of the first `second`, with both roots: Crosby and Wallach's"
+        " incremental proof. Checked against two anchors' roots, it shows the later anchor only"
+        " added entries to what the earlier one committed to. Each anchor written since format"
+        " s2-audit-anchor/2 carries this proof from the anchor before it."
+    ),
+)
+def get_consistency(
+    first: Annotated[int, Query(ge=1)],
+    second: Annotated[int, Query(ge=1)],
+    principal: Principal = Depends(_readers),
+    session: Session = Depends(get_session),
+) -> ConsistencyProof:
+    if first > second:
+        raise NotFound(f"no proof from {first} entries to fewer ({second})")
+    hashes = [
+        bytes(h)
+        for h in session.scalars(
+            text("SELECT entry_hash FROM ontology.audit_log WHERE seq <= :n ORDER BY seq"), {"n": second}
+        )
+    ]
+    if len(hashes) != second:
+        raise NotFound(f"the chain has {len(hashes)} entries, not {second}")
+    leaves = [merkle.leaf_hash(h) for h in hashes]
+    return ConsistencyProof(
+        first=first,
+        second=second,
+        first_root=merkle.root(leaves[:first]).hex(),
+        second_root=merkle.root(leaves).hex(),
+        path=[p.hex() for p in merkle.consistency_proof(first, leaves)],
     )

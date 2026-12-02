@@ -250,6 +250,36 @@ def test_entries_prove_against_an_anchor(
     )
 
 
+def test_a_smaller_tree_proves_consistent_with_a_larger(client: TestClient, auth: Auth, drone: str) -> None:
+    from s2_common.merkle import leaf_hash, root, verify_consistency
+
+    for reason in ("first check", "second check", "third check"):
+        client.post(
+            GROUND, json={"parameters": {"droneId": drone, "reason": reason}}, headers=auth("operator")
+        )
+    leaves = [leaf_hash(bytes.fromhex(e["entry_hash"])) for e in _audit(client, auth)]
+    n = len(leaves)
+    for m in sorted({1, n // 3 or 1, n - 1 or 1, n}):
+        got = client.get("/v1/audit/consistency", params={"first": m, "second": n}, headers=auth("auditor"))
+        assert got.status_code == 200, got.text
+        proof = got.json()
+        assert (proof["first_root"], proof["second_root"]) == (root(leaves[:m]).hex(), root(leaves).hex())
+        path = [bytes.fromhex(p) for p in proof["path"]]
+        assert verify_consistency(m, n, root(leaves[:m]), root(leaves), path), m
+
+    def status(**params: int) -> int:
+        return client.get("/v1/audit/consistency", params=params, headers=auth("auditor")).status_code
+
+    assert status(first=2, second=1) == 404
+    assert status(first=1, second=n + 5) == 404
+    assert (
+        client.get(
+            "/v1/audit/consistency", params={"first": 1, "second": n}, headers=auth("operator")
+        ).status_code
+        == 403
+    )
+
+
 class RevisionedOpa:
     """The real policy engine, reporting a bundle revision and serving the given modules."""
 

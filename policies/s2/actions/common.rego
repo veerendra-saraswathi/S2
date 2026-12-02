@@ -53,9 +53,20 @@ deny contains "malformed policy input" if not well_formed
 
 deny contains "unknown stage" if not valid_stage
 
-deny contains "requesting an action needs the operator role" if {
+needs_operator := "requesting an action needs the operator role"
+
+deny contains needs_operator if {
 	input.stage == "request"
 	not has_role("operator")
+}
+
+# Every baseline rule but the one above, for a policy whose actions only a dedicated
+# service account may request, holding a role of its own and not operator (S1.a's flight
+# closer holds flight-closer). Such a policy must deny anyone without that role itself.
+# Since every other policy includes `deny` whole, that account can request nothing else.
+deny_for_own_requester contains reason if {
+	some reason in deny
+	reason != needs_operator
 }
 
 deny contains "approving an action needs the approver role" if {

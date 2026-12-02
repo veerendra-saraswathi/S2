@@ -15,10 +15,65 @@
       {"name": "fleet-supervisor", "description": "May ground a drone that is in a mission"},
       {"name": "auditor", "description": "Read and verify the audit chain"},
       {"name": "viewer", "description": "Read-only"},
+      {"name": "flight-closer", "description": "S1.a's flight closer: may record a flight's track and close the flight from its telemetry, and request nothing else. Held by the closer's service account only"},
       {"name": "delivery-hub", "description": "The S.1apo delivery hub: may enrol nodes, register releases, report node state and anchor its audit head. Held by the hub's service account only"}
     ]
   },
   "clients": [
+    {
+      "clientId": "s1a-closer",
+      "name": "S1.a flight closer",
+      "description": "Service account for S1.a's flight closer (tools/close-flight, client credentials). It records a flight's track and closes the flight from telemetry, and nothing else: it holds flight-closer, not operator.",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "s1a-closer-dev-secret",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "audience-s2-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "s2-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "tenant-id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "tenant_id",
+            "claim.value": "00000000-0000-0000-0000-000000000001",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "actor-type",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "s2_actor_type",
+            "claim.value": "service",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
     {
       "clientId": "s1apo-hub",
       "name": "S.1apo delivery hub",
@@ -377,6 +432,16 @@
     }
   ],
   "users": [
+    {
+      "username": "service-account-s1a-closer",
+      "enabled": true,
+      "serviceAccountClientId": "s1a-closer",
+      "realmRoles": [
+        "viewer",
+        "marking:internal",
+        "flight-closer"
+      ]
+    },
     {
       "username": "service-account-s1apo-hub",
       "enabled": true,

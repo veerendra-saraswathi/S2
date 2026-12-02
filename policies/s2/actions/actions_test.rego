@@ -3,6 +3,7 @@ package s2.actions_test
 
 import rego.v1
 
+import data.s2.actions.common
 import data.s2.actions.ground_drone
 import data.s2.actions.standard
 
@@ -43,6 +44,20 @@ test_operator_may_request if standard.allow with input as request(operator, imme
 test_viewer_may_not_request if {
 	not standard.allow with input as request(viewer, immediate, null)
 	"requesting an action needs the operator role" in standard.deny with input as request(viewer, immediate, null)
+}
+
+# A policy with its own requester role drops only the operator rule, nothing else.
+closer := {"id": "svc-closer", "type": "service", "roles": ["viewer", "flight-closer"], "tenant_id": "t1"}
+
+test_own_requester_drops_only_the_operator_rule if {
+	in_req := request(closer, immediate, null)
+	"requesting an action needs the operator role" in standard.deny with input as in_req
+	not standard.allow with input as in_req
+	count(common.deny_for_own_requester) == 0 with input as in_req
+	bad := object.union(in_req, {"stage": "surprise"})
+	"unknown stage" in common.deny_for_own_requester with input as bad
+	at_approval := approval(closer, "u-operator", gated, null)
+	"approving an action needs the approver role" in common.deny_for_own_requester with input as at_approval
 }
 
 test_unknown_stage_is_denied if {

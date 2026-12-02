@@ -17,8 +17,9 @@ from s2_common.logging import configure_logging
 from s2_common.opa import OpaClient
 from s2_common.settings import Settings, get_settings
 from s2_ontology import __version__
-from s2_ontology.api import actions, audit, health, objects, ontology, triage
+from s2_ontology.api import actions, audit, documents, health, objects, ontology, triage
 from s2_ontology.db.session import make_engine, make_session_factory
+from s2_ontology.domain.documents import DocumentStore, S3DocumentStore
 from s2_ontology.domain.errors import DomainError
 
 log = logging.getLogger("s2.ontology")
@@ -46,6 +47,7 @@ def create_app(
     *,
     verifier: TokenVerifier | None = None,
     opa: OpaClient | None = None,
+    document_store: DocumentStore | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -74,6 +76,15 @@ def create_app(
     app.state.engine = engine
     app.state.session_factory = make_session_factory(engine)
     app.state.telemetry_engine = telemetry_engine
+    if document_store is None and settings.document_bucket:
+        document_store = S3DocumentStore(
+            settings.document_bucket,
+            endpoint=settings.s3_endpoint,
+            access_key=settings.s3_access_key,
+            secret_key=settings.s3_secret_key,
+            region=settings.s3_region,
+        )
+    app.state.document_store = document_store
     app.state.verifier = verifier or TokenVerifier(
         issuer=settings.oidc_issuer, audience=settings.oidc_audience, jwks_url=settings.oidc_jwks_url
     )
@@ -94,6 +105,6 @@ def create_app(
         message = "the request conflicts with a concurrent change; nothing was applied, retry"
         return JSONResponse(status_code=409, content={"detail": {"message": message}})
 
-    for module in (health, ontology, objects, actions, audit, triage):
+    for module in (health, ontology, objects, actions, audit, triage, documents):
         app.include_router(module.router)
     return app

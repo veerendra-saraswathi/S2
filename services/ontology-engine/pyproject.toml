@@ -5,6 +5,7 @@ description = "S2 ontology kernel: metamodel registry, objects and links, govern
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.14",
+    "boto3>=1.35",
     "fastapi>=0.115",
     "geoalchemy2>=0.16",
     "httpx>=0.27",

@@ -259,7 +259,13 @@ services:
       - --reload-dir=/app/services/ontology-engine/src
       - --reload-dir=/app/packages/s2-common/src
     restart: unless-stopped
-    environment: *s2-env
+    environment:
+      <<: *s2-env
+      # Documents (certificates, permits) kept under their SHA-256 in the local object store.
+      S2_DOCUMENT_BUCKET: s2-documents
+      S2_S3_ENDPOINT: http://object-store:8333
+      S2_S3_ACCESS_KEY: s2dev
+      S2_S3_SECRET_KEY: s2devsecret
     ports: ["8000:8000"]
     depends_on:
       migrate: {condition: service_completed_successfully}

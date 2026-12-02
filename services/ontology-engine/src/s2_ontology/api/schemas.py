@@ -405,6 +405,17 @@ class PositionPoint(BaseModel):
     speed_mps: float | None
 
 
+class DocumentOut(BaseModel):
+    sha256: str
+    ref: str  # what a record's media_ref holds: s2-document:sha256:<hex>
+    size_bytes: int
+    media_type: str
+    filename: str | None
+    markings: list[str]
+    stored_by: str
+    stored_at: datetime
+
+
 class PositionsOut(BaseModel):
     object_type: str
     primary_key: str

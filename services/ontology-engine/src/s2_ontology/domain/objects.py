@@ -28,7 +28,7 @@ from s2_ontology.db.models import (
     ObjectType,
     PropertyDataType,
 )
-from s2_ontology.domain import registry
+from s2_ontology.domain import documents, registry
 from s2_ontology.domain.errors import Conflict, Invalid, NotFound
 from s2_ontology.domain.properties import (
     UNSET,
@@ -170,6 +170,7 @@ def write(
         values = {**{name: current[name] for name in preserve if name in current}, **values}
 
     cleaned, geometry = validate_properties(object_type, values, partial=mode == "merge")
+    documents.require_stored(session, object_type, cleaned)
     key_name = primary_key_property(object_type).api_name
 
     if existing is None:

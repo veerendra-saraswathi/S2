@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     oidc_audience: str = "s2-api"
     oidc_cli_client_id: str = "s2-cli"
 
+    # Documents (certificates, permits) are kept in the object store under their SHA-256.
+    # Optional: without a bucket, storing or reading one answers 503.
+    document_bucket: str | None = None
+    document_max_bytes: int = 20 * 1024 * 1024
+    s3_endpoint: str | None = None  # None: AWS
+    s3_access_key: str | None = None
+    s3_secret_key: str | None = None
+    s3_region: str = "us-east-1"
+
     # Policy
     opa_url: str = "http://localhost:8181"
     opa_timeout_s: float = 2.0

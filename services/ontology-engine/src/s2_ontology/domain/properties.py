@@ -14,6 +14,8 @@ from typing import Any
 from s2_ontology.db.models import GEO_TYPES, LifecycleStatus, ObjectType, PropertyDataType, PropertyType
 from s2_ontology.domain.errors import Invalid
 
+_DOCUMENT_REF = re.compile(r"^s2-document:sha256:[0-9a-f]{64}$")
+
 UNSET: Any = object()
 
 _GEOJSON_TYPES = {
@@ -105,6 +107,12 @@ def _check_scalar(prop: PropertyType, value: Any, where: str) -> Any:
     if kind in (PropertyDataType.STRING, PropertyDataType.MEDIA_REF):
         if not isinstance(value, str):
             raise Invalid(f"{where}: expected a string")
+        if (
+            kind == PropertyDataType.MEDIA_REF
+            and value.startswith("s2-document:")
+            and not _DOCUMENT_REF.match(value)
+        ):
+            raise Invalid(f"{where}: a stored document is named s2-document:sha256:<64 lowercase hex>")
     elif kind == PropertyDataType.INTEGER:
         if not isinstance(value, int) or isinstance(value, bool):
             raise Invalid(f"{where}: expected an integer")

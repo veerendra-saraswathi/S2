@@ -367,3 +367,52 @@ def test_check_reports_a_stale_file(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert "Regenerate it" in capsys.readouterr().err
     assert cli.main(["python", "--pack", str(_pack(tmp_path)), "-o", str(out)]) == 0
     assert cli.main(["python", "--pack", str(_pack(tmp_path)), "-o", str(out), "--check"]) == 0
+
+
+# ----------------------------------------------------------------- Python: plans and checks
+
+
+def test_plan_returns_the_request_without_sending_it(client: Any) -> None:
+    req = client.plan(
+        lambda o: o.actions.ground_drone(drone_id="D-1", reason="rotor check", idempotency_key="k1")
+    )
+    assert (req.method, req.path, req.idempotency_key) == ("POST", "/v1/actions/groundDrone/apply", "k1")
+    assert req.body == {"parameters": {"droneId": "D-1", "reason": "rotor check"}}
+    create = client.plan(
+        lambda o: o.drone.create(client.Drone(drone_id="D-1", call_sign="K", status="READY"))
+    )
+    assert (create.method, create.path, create.headers) == (
+        "PUT",
+        "/v1/objects/Drone/D-1",
+        {"If-None-Match": "*"},
+    )
+
+
+def test_plan_checks_arguments_like_a_real_call(client: Any) -> None:
+    with pytest.raises(TypeError):
+        client.plan(lambda o: o.actions.ground_drone(drone_id="D-1", reson="typo"))
+    with pytest.raises(ValueError, match=r"groundDrone.severity: 'medium' is not one of \['low', 'high'\]"):
+        client.plan(lambda o: o.actions.ground_drone(drone_id="D-1", reason="r", severity="medium"))
+    with pytest.raises(ValueError, match="plan\\(\\): the call sent no request"):
+        client.plan(lambda o: None)
+
+
+def test_writes_refuse_values_outside_an_enum(client: Any) -> None:
+    with pytest.raises(ValueError, match=r"Drone\.status: 'LOST'"):
+        client.Ontology(FakeTransport()).drone.patch("D-1", status="LOST")
+    with pytest.raises(ValueError, match=r"Drone\.status"):
+        client.Drone(drone_id="D-1", call_sign="K", status="LOST").to_properties()
+    # None clears a property; it is not a value to check.
+    t = FakeTransport(wire_drone())
+    client.Ontology(t).drone.patch("D-1", status=None)
+    assert t.calls[0][2]["body"] == {"properties": {"status": None}}
+
+
+def test_a_timestamp_string_is_sent_as_given(client: Any) -> None:
+    # Re-sending a document must change nothing, so a string is not re-formatted.
+    t = FakeTransport(wire_drone())
+    client.Ontology(t).drone.patch("D-1", last_seen="2026-12-03T08:00:00Z", service_due=dt.date(2027, 1, 31))
+    assert t.calls[0][2]["body"]["properties"] == {
+        "lastSeen": "2026-12-03T08:00:00Z",
+        "serviceDue": "2027-01-31",
+    }

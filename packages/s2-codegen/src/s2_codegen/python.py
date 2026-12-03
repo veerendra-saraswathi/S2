@@ -445,6 +445,69 @@ def _apply(
     headers = {"Idempotency-Key": idempotency_key} if idempotency_key is not None else None
     reply = transport.request("POST", f"/v1/actions/{_seg(action)}/apply", body=body, headers=headers)
     return ActionExecution.from_wire(reply)
+
+
+def _choice(value: Any, allowed: tuple[Any, ...], where: str) -> Any:
+    """Refuse, before sending, a value the packs do not allow."""
+    for v in value if isinstance(value, list | tuple) else [value]:
+        if v is not None and v not in allowed:
+            raise ValueError(f"{where}: {v!r} is not one of {list(allowed)}")
+    return value
+
+
+@dataclasses.dataclass(frozen=True)
+class Request:
+    """A request a typed call would send. See plan()."""
+
+    method: str
+    path: str
+    query: dict[str, Any] | None
+    body: Any
+    headers: dict[str, str] | None
+
+    @property
+    def idempotency_key(self) -> str | None:
+        return (self.headers or {}).get("Idempotency-Key")
+
+
+class _Planned(Exception):
+    pass
+
+
+class _PlanningTransport:
+    def __init__(self) -> None:
+        self.sent: list[Request] = []
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: dict[str, Any] | None = None,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        self.sent.append(Request(method, path, query, body, headers))
+        raise _Planned
+
+
+def plan(call: Callable[[Ontology], object]) -> Request:
+    """The request a typed call would send, without sending it.
+
+    The call's arguments are checked as for a real one (names, required ones, allowed
+    values), so requests built this way ask S2 only for what the packs define:
+
+        req = plan(lambda o: o.actions.ground_drone(drone_id="DRN-1", reason="rotor check"))
+        req.method, req.path, req.body, req.idempotency_key
+    """
+    t = _PlanningTransport()
+    try:
+        call(Ontology(t))
+    except _Planned:
+        pass
+    if not t.sent:
+        raise ValueError("plan(): the call sent no request")
+    return t.sent[0]
 '''
 
 # Names the runtime defines at module level; nothing generated may take one.
@@ -452,7 +515,7 @@ RUNTIME_NAMES = {
     "S2Error", "ContractError", "Transport", "HttpTransport", "UNSET", "Decoder", "GeoPoint",
     "ObjectMeta", "Provenance", "SeriesPoint", "Timeseries", "Position", "ExecutionStatus",
     "Writeback", "ActionExecution", "Ontology", "Actions", "PACKS", "Any", "Literal",
-    "Protocol", "Callable", "Iterator", "ClassVar",
+    "Protocol", "Callable", "Iterator", "ClassVar", "Request", "plan",
 }  # fmt: skip
 
 _BASE = {
@@ -462,14 +525,26 @@ _BASE = {
     "double": ("float", "_dec_float"),
     "decimal": ("_decimal.Decimal", "_dec_decimal"),
     "boolean": ("bool", "_dec_bool"),
-    "date": ("_dt.date", "_dec_date"),
-    "timestamp": ("_dt.datetime", "_dec_timestamp"),
+    # Reads give a date or datetime. A write also takes an ISO 8601 string and sends it as
+    # given, so re-sending a document with the same string changes nothing in S2.
+    "date": ("_dt.date | str", "_dec_date"),
+    "timestamp": ("_dt.datetime | str", "_dec_timestamp"),
     "json": ("Any", "_dec_json"),
     "geopoint": ("GeoPoint", "_dec_geopoint"),
     "geoshape": ("dict[str, Any]", "_dec_geoshape"),
 }
 
 _OBJECT_METHODS = ("get", "page", "iter_all", "put", "create", "patch", "delete")
+
+
+def _schema_enum(schema: Any) -> tuple[Any, ...] | None:
+    """The allowed values of a parameter, or of each item of an array parameter."""
+    if not isinstance(schema, dict):
+        return None
+    if schema.get("type") == "array":
+        return _schema_enum(schema.get("items"))
+    enum = schema.get("enum")
+    return tuple(enum) if isinstance(enum, list) and enum else None
 
 
 def _pascal(name: str) -> str:
@@ -516,6 +591,12 @@ class _Emitter:
         if p.enum is not None:
             dec = f"_enum_of({dec}, {self.enum_const(ot, p)})"
         return f"_list_of({dec})" if p.is_array else dec
+
+    def encode(self, ot: ObjectType, p: Property, value: str) -> str:
+        """The expression that sends `value`, refusing a value outside an enum first."""
+        if p.enum is None:
+            return f"_enc({value})"
+        return f'_enc(_choice({value}, {self.enum_const(ot, p)}, "{ot.api_name}.{p.api_name}"))'
 
     @staticmethod
     def enum_const(ot: ObjectType, p: Property) -> str:
@@ -638,7 +719,8 @@ class _Emitter:
             if p.is_primary_key:
                 continue
             self.w(
-                f"        if self.{name} is not None:", f'            out["{p.api_name}"] = _enc(self.{name})'
+                f"        if self.{name} is not None:",
+                f'            out["{p.api_name}"] = {self.encode(ot, p, "self." + name)}',
             )
         self.w("        return out")
         self.object_set(ot, fields, pk)
@@ -712,7 +794,10 @@ class _Emitter:
             "        props: dict[str, Any] = {}",
         )
         for name, p in writable:
-            self.w(f"        if {name} is not UNSET:", f'            props["{p.api_name}"] = _enc({name})')
+            self.w(
+                f"        if {name} is not UNSET:",
+                f'            props["{p.api_name}"] = {self.encode(ot, p, name)}',
+            )
         self.w(
             '        body: dict[str, Any] = {"properties": props}',
             "        if provenance is not None:",
@@ -833,14 +918,21 @@ class _Emitter:
             "S2 refuses it (S2Error 403) when its policy does, and changes nothing (409) when it fails."
         )
         self.w(*_doc(doc + "\n\n" + "\n".join(notes), "        "))
+
+        def send(s: str, n: str) -> str:
+            enum = _schema_enum(props[n])
+            if enum is None:
+                return f"_enc({s})"
+            return f'_enc(_choice({s}, {enum!r}, "{a.api_name}.{n}"))'
+
         self.w("        params: dict[str, Any] = {")
         for s, n in ordered:
             if n in required:
-                self.w(f'            "{n}": _enc({s}),')
+                self.w(f'            "{n}": {send(s, n)},')
         self.w("        }")
         for s, n in ordered:
             if n not in required:
-                self.w(f"        if {s} is not None:", f'            params["{n}"] = _enc({s})')
+                self.w(f"        if {s} is not None:", f'            params["{n}"] = {send(s, n)}')
         self.w(f'        return _apply(self._t, "{a.api_name}", params, rationale, idempotency_key)')
 
     def actions(self) -> None:

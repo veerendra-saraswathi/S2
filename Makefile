@@ -159,6 +159,19 @@ dev-closer-client: ## One-time, for a stack created before S1.a's flight closer:
 		echo "done: S1.a closes flights as service-account-s1a-closer"' \
 		< deploy/docker-compose/keycloak-clients/s1a-closer.json
 
+dev-s1asd-client: ## One-time, for a stack created before S.1asd: add its document drafter's service account to Keycloak
+	$(COMPOSE) exec -T keycloak bash -c '\
+		set -e; $(KCADM_LOGIN); \
+		if [ -z "$$($$K get clients -r s2 -q clientId=s1asd --fields id --format csv --noquotes)" ]; then \
+			$$K create clients -r s2 -f - >/dev/null; echo "created client s1asd"; \
+		else cat >/dev/null; echo "client s1asd already exists"; fi; \
+		$$K get roles/document-drafter -r s2 >/dev/null 2>&1 || $$K create roles -r s2 -s name=document-drafter \
+			-s "description=S.1asd: may file generated engineering documents and their requirements as drafts; held by its service account only" >/dev/null; \
+		$$K add-roles -r s2 --uusername service-account-s1asd \
+			--rolename viewer --rolename marking:internal --rolename document-drafter; \
+		echo "done: S.1asd files drafts as service-account-s1asd"' \
+		< deploy/docker-compose/keycloak-clients/s1asd.json
+
 agent-once: ## Run the agent once: read the triage queues, investigate, propose (needs Ollama on this Mac)
 	@$(COMPOSE) --profile agents build --quiet agent
 	@$(COMPOSE) --profile agents run --rm --no-deps agent python -m s2_agents once $(ARGS)

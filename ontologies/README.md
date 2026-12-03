@@ -17,6 +17,10 @@ docker compose -f deploy/docker-compose/docker-compose.yml exec ontology-engine 
 
 Applying needs the `ontology-admin` role and is idempotent: the response lists what was created, updated and left unchanged.
 
+## Typed clients
+
+[s2-codegen](../packages/s2-codegen/README.md) writes a typed Python or TypeScript client from packs, so code that reads and writes these objects and requests these actions is checked against them. After changing a pack, run `make codegen` and commit the regenerated Workshop client.
+
 ## Rules for changing a pack
 
 - **Adding** object types, properties, links and actions is always safe.

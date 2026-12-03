@@ -9,7 +9,7 @@ STACK_TEST_ENV := S2_TEST_ADMIN_URL=postgresql+psycopg://postgres:postgres_dev@l
                   S2_TEST_OPA_URL=http://localhost:8181
 
 .DEFAULT_GOAL := help
-.PHONY: help up mqtt-secrets down nuke ps logs seed sim sim-stop token psql sync lint fmt test test-stack policy-test policy-reload ui
+.PHONY: help up mqtt-secrets down nuke ps logs seed sim sim-stop token psql sync lint fmt test test-stack policy-test policy-reload ui codegen
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-14s %s\n", $$1, $$2}'
@@ -176,6 +176,11 @@ psql: ## Open psql on the ontology database
 
 sync: ## Install the Python workspace into .venv
 	uv sync
+
+CODEGEN_PACKS := --pack ontologies/core-fleet/pack.yaml --pack ontologies/energy-grid/pack.yaml
+
+codegen: ## Regenerate the typed ontology client the Workshop carries (tests fail while it is stale)
+	uv run s2-codegen typescript $(CODEGEN_PACKS) -o apps/workshop-ui/src/lib/ontology.gen.ts
 
 lint: ## Lint and check formatting
 	uv run ruff check .

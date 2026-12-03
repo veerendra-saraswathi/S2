@@ -5,6 +5,7 @@ requires-python = ">=3.13"
 [manifest]
 members = [
     "s2-agents",
+    "s2-codegen",
     "s2-common",
     "s2-executor",
     "s2-ingest",
@@ -2176,6 +2177,17 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "s2-common", editable = "packages/s2-common" },
 ]
+
+[[package]]
+name = "s2-codegen"
+version = "0.1.0"
+source = { editable = "packages/s2-codegen" }
+dependencies = [
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6.0" }]
 
 [[package]]
 name = "s2-common"

@@ -397,6 +397,7 @@ services/
   ai-simulation/          stub: model bindings, what-if simulation            (Phase 4)
 packages/
   s2-common/              settings, OIDC token verification, OPA client, logging
+  s2-codegen/             typed Python and TypeScript clients, generated from ontology packs
 apps/
   workshop-ui/            the Workshop: explorer, triage, map, approvals, audit, traceability
 ontologies/               ontology-as-code packs (YAML): core-fleet, energy-grid

@@ -151,7 +151,14 @@ class SeriesWindow(_In):
     parameters (`{{ params.takeoffAt }}`). The policy sees, under `series.<name>`:
 
         {"start": ..., "end": ..., "count": n, "min": x, "max": y, "first_at": t, "last_at": t,
+         "max_gap_s": g, "lead_gap_s": g, "tail_gap_s": g,
          "above": {"threshold": a, "count": n, "first_at": t, "last_at": t}}
+
+    The gaps say how long the window went without a reading: `lead_gap_s` from its start to
+    the first reading, `tail_gap_s` from the last reading to its end, `max_gap_s` the longest
+    stretch without one, edges included (each is the window's length when it has no readings).
+    A summary cannot tell a quiet stretch from a missing one, so a policy that reads "nothing
+    above" as "stayed below" should also require the gaps to be short.
 
     `above` (only when `above` is set) counts the points strictly above it and gives the first
     and last. The entry is null when the window cannot be read, is backwards, or is longer

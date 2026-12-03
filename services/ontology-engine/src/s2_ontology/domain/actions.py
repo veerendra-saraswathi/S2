@@ -294,13 +294,18 @@ SERIES_WINDOW_LIMIT_S = 24 * 3600
 
 _SERIES_SUMMARY = text(
     """
+    WITH r AS (
+        SELECT time, value, time - lag(time) OVER (ORDER BY time) AS gap
+          FROM telemetry.reading
+         WHERE tenant_id = :tenant AND object_type = :object_type AND object_pk = :object_pk
+           AND metric = :metric AND time >= :start AND time < :end AND value IS NOT NULL
+    )
     SELECT count(*) AS n, min(value) AS lo, max(value) AS hi, min(time) AS first_at, max(time) AS last_at,
+           extract(epoch FROM max(gap)) AS inner_gap,
            count(*) FILTER (WHERE value > :above) AS above_n,
            min(time) FILTER (WHERE value > :above) AS above_first,
            max(time) FILTER (WHERE value > :above) AS above_last
-      FROM telemetry.reading
-     WHERE tenant_id = :tenant AND object_type = :object_type AND object_pk = :object_pk
-       AND metric = :metric AND time >= :start AND time < :end AND value IS NOT NULL
+      FROM r
     """
 )
 
@@ -309,6 +314,23 @@ def _rfc3339(t: datetime | None) -> str | None:
     if t is None:
         return None
     return t.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _gaps(
+    start: datetime, end: datetime, first: datetime | None, last: datetime | None, inner: Any
+) -> dict[str, float]:
+    """How long the window went without a reading, in seconds.
+
+    `lead_gap_s` runs from the window's start to its first reading, `tail_gap_s` from its last
+    reading to the window's end, and `max_gap_s` is the longest stretch without one, edges
+    included. With no readings at all, each is the window's length.
+    """
+    if first is None or last is None:
+        whole = round((end - start).total_seconds(), 6)
+        return {"max_gap_s": whole, "lead_gap_s": whole, "tail_gap_s": whole}
+    lead = round((first - start).total_seconds(), 6)
+    tail = round((end - last).total_seconds(), 6)
+    return {"max_gap_s": max(lead, tail, round(float(inner or 0), 6)), "lead_gap_s": lead, "tail_gap_s": tail}
 
 
 def _series_summary(
@@ -363,6 +385,7 @@ def _series_summary(
         "max": row.hi,
         "first_at": _rfc3339(row.first_at),
         "last_at": _rfc3339(row.last_at),
+        **_gaps(start, end, row.first_at, row.last_at, row.inner_gap),
     }
     if above is not None:
         out["above"] = {

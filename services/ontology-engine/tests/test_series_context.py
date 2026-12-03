@@ -163,6 +163,9 @@ def test_the_policy_sees_s2s_summary_of_the_window(
         "max": 42.5,
         "first_at": "2026-12-02T10:00:00.000000Z",
         "last_at": "2026-12-02T10:00:50.000000Z",
+        "max_gap_s": 20.0,  # from 20 s to 40 s
+        "lead_gap_s": 0.0,
+        "tail_gap_s": 10.0,
         "above": {
             "threshold": 1.0,
             "count": 3,
@@ -172,12 +175,34 @@ def test_the_policy_sees_s2s_summary_of_the_window(
     }
     assert series["before"]["count"] == 1 and series["before"]["above"]["count"] == 0
     assert series["before"]["start"] == "2026-12-02T09:59:00.000000Z"
+    # 60 s before, one reading at -30 s: 30 s without one at either end.
+    assert (series["before"]["lead_gap_s"], series["before"]["tail_gap_s"]) == (30.0, 30.0)
     assert "above" not in series["plain"]
 
     # Another tenant's readings, and another object's, are not counted.
     readings(telemetry, uuid.uuid4(), "P1", [(30, 500.0)])
     readings(telemetry, tenant, "P2", [(30, 500.0)])
     assert seen(client, opa, auth, {"probeId": "P1", "from": at(0), "to": at(60)})["during"]["max"] == 42.5
+
+
+def test_a_window_without_readings_is_one_gap(
+    recorded: tuple[TestClient, RecordingOpa], auth: Auth, telemetry: Engine, tenant: uuid.UUID
+) -> None:
+    """Nothing above the threshold is not the same as staying below it: the gaps say which."""
+    client, opa = recorded
+    admin = auth("ontology-admin")
+    assert client.post("/v1/ontology/packs:apply", json=PACK, headers=admin).status_code == 200
+    client.put("/v1/objects/Probe/P5", json={"properties": {"note": "-"}}, headers=admin)
+    readings(telemetry, tenant, "P5", [(0, 0.2), (1, 0.3), (2.5, 0.2), (100, 0.1)])
+
+    series = seen(client, opa, auth, {"probeId": "P5", "from": at(10), "to": at(70)})
+    during = series["during"]
+    assert during["count"] == 0 and during["above"]["count"] == 0
+    assert (during["max_gap_s"], during["lead_gap_s"], during["tail_gap_s"]) == (60.0, 60.0, 60.0)
+
+    series = seen(client, opa, auth, {"probeId": "P5", "from": at(0), "to": at(3)})
+    during = series["during"]
+    assert (during["max_gap_s"], during["lead_gap_s"], during["tail_gap_s"]) == (1.5, 0.0, 0.5)
 
 
 def test_an_unreadable_or_backwards_or_huge_window_is_unknown(

@@ -5,7 +5,7 @@ import { coerce } from "../components/ParamForm";
 import { DRN3, DRONE } from "../test/fixtures";
 import { Api, ApiError, query, toApiError } from "./api";
 import { rolesOf } from "./auth";
-import { bounds, describeFix, formatAge, toFeatures, withLive } from "./geo";
+import { bounds, describeFix, formatAge, timeWindow, toFeatures, touchesToday, withLive } from "./geo";
 import { columnProperties, formatValue, keyParameter, titleOf } from "./ontology";
 
 const json = (status: number, body: unknown) =>
@@ -141,6 +141,50 @@ describe("the live layer", () => {
     expect(describeFix({ altM: 59.6, speedMps: 8, ageS: 3 })).toBe("60 m AMSL · 8.0 m/s · 3 s ago");
     expect(describeFix({ altM: null, speedMps: null, ageS: 125 })).toBe("2 min ago");
     expect(formatAge(7300)).toBe("2 h");
+  });
+});
+
+describe("time windows", () => {
+  const prop = (api_name: string, data_type: "timestamp" | "date" | "geoshape" | "string") =>
+    ({ ...DRONE.properties[0], api_name, data_type, is_primary_key: false, status: "active" }) as (typeof DRONE.properties)[number];
+  const typed = (...names: [string, "timestamp" | "date" | "geoshape" | "string"][]) => ({ ...DRONE, properties: names.map(([n, t]) => prop(n, t)) });
+
+  it("finds a start and end sharing a stem", () => {
+    expect(timeWindow(typed(["plannedStart", "timestamp"], ["plannedEnd", "timestamp"]))).toEqual(["plannedStart", "plannedEnd"]);
+    expect(timeWindow(typed(["windowStart", "timestamp"], ["windowEnd", "timestamp"]))).toEqual(["windowStart", "windowEnd"]);
+    expect(timeWindow(typed(["validFrom", "date"], ["validUntil", "date"]))).toEqual(["validFrom", "validUntil"]);
+    expect(timeWindow(typed(["firstAt", "timestamp"], ["lastAt", "timestamp"]))).toEqual(["firstAt", "lastAt"]);
+    expect(timeWindow(typed(["plannedStart", "timestamp"], ["landedAt", "timestamp"]))).toBeNull();
+    expect(timeWindow(typed(["plannedStart", "string"], ["plannedEnd", "string"]))).toBeNull();
+    expect(timeWindow(DRONE)).toBeNull();
+  });
+
+  it("says whether a window touches today", () => {
+    const now = new Date(2026, 11, 5, 15, 0); // local time
+    const at = (h: number, day = 5) => new Date(2026, 11, day, h, 0).toISOString();
+    expect(touchesToday(at(9), at(10), now)).toBe(true); // earlier today
+    expect(touchesToday(at(20), at(21), now)).toBe(true); // later today
+    expect(touchesToday(at(9, 4), at(10, 4), now)).toBe(false); // yesterday
+    expect(touchesToday(at(9, 6), at(10, 6), now)).toBe(false); // tomorrow
+    expect(touchesToday(at(9, 1), at(9, 30), now)).toBe(true); // spans today
+    expect(touchesToday("2026-12-01", "2026-12-05", now)).toBe(true); // a bare end date covers its day
+    expect(touchesToday(undefined, at(10), now)).toBeNull();
+    expect(touchesToday("soon", at(10), now)).toBeNull();
+  });
+
+  it("marks features of windowed types, and leaves other types unmarked", () => {
+    const flightType = { ...typed(["plannedStart", "timestamp"], ["plannedEnd", "timestamp"], ["plannedArea", "geoshape"]), api_name: "Flight" };
+    const area = { type: "Polygon", coordinates: [[[78.3, 17.4], [78.31, 17.4], [78.31, 17.41], [78.3, 17.4]]] };
+    const now = new Date(2026, 11, 5, 15, 0);
+    const flight = (key: string, day: number) => ({
+      ...DRN3,
+      primary_key: key,
+      properties: { plannedStart: new Date(2026, 11, day, 9).toISOString(), plannedEnd: new Date(2026, 11, day, 10).toISOString(), plannedArea: area },
+    });
+    const [todays, old] = toFeatures(flightType, [flight("F-1", 5), flight("F-2", 1)], now);
+    expect(todays.properties.current).toBe(true);
+    expect(old.properties.current).toBe(false);
+    expect(toFeatures(DRONE, [DRN3])[0].properties).not.toHaveProperty("current");
   });
 });
 

@@ -51,6 +51,21 @@ const DOT = () =>
   });
 
 const LIVE_REFRESH_MS = 2_000;
+const CLICKABLE = ["shapes-fill", "shapes-line", "objects", "live"];
+const HIDDEN_KEY = "workshop.map.hidden";
+
+// Dim what has a time window that misses today (an old flight, a lapsed permit).
+const DIMMED: maplibregl.ExpressionSpecification = ["==", ["get", "current"], false];
+const IS_POLYGON: maplibregl.ExpressionSpecification = ["match", ["geometry-type"], ["Polygon", "MultiPolygon"], true, false];
+const IS_POINT: maplibregl.ExpressionSpecification = ["match", ["geometry-type"], ["Point", "MultiPoint"], true, false];
+
+function loadHidden(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
 
 export function MapPage() {
   const { api } = useAuth();
@@ -88,7 +103,21 @@ export function MapPage() {
     () => (live.data ?? []).reduce((all, { type, latest }) => withLive(all, type, latest), objects.data ?? []),
     [objects.data, live.data],
   );
-  const liveRows = features
+  // What the reader chose to see: types switched off in the legend, and "today only".
+  const [hidden, setHidden] = useState<Set<string>>(loadHidden);
+  const [todayOnly, setTodayOnly] = useState(false);
+  const toggle = (name: string) =>
+    setHidden((was) => {
+      const next = new Set(was);
+      if (!next.delete(name)) next.add(name);
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  const shown = useMemo(
+    () => features.filter((f) => !hidden.has(f.properties.objectType) && !(todayOnly && f.properties.current === false)),
+    [features, hidden, todayOnly],
+  );
+  const liveRows = shown
     .filter((f) => f.properties.live)
     .sort((a, b) => a.properties.title.localeCompare(b.properties.title));
 
@@ -113,12 +142,37 @@ export function MapPage() {
       instance.addControl(new maplibregl.NavigationControl(), "top-right");
       instance.on("load", () => {
         instance.addSource("objects", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+        // Areas (permits, planned areas) under lines (tracks, outlines) under points.
+        instance.addLayer({
+          id: "shapes-fill",
+          type: "fill",
+          source: "objects",
+          filter: IS_POLYGON,
+          paint: {
+            "fill-color": ["get", "color"],
+            "fill-opacity": ["case", DIMMED, 0.04, ["==", ["get", "current"], true], 0.22, 0.1],
+          },
+        });
+        instance.addLayer({
+          id: "shapes-line",
+          type: "line",
+          source: "objects",
+          filter: ["!", IS_POINT],
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: {
+            "line-color": ["get", "color"],
+            "line-width": ["case", ["==", ["get", "current"], true], 3.5, 2],
+            "line-opacity": ["case", DIMMED, 0.35, 0.9],
+          },
+        });
         instance.addLayer({
           id: "objects",
           type: "circle",
           source: "objects",
-          filter: ["!", ["has", "live"]],
+          filter: ["all", ["!", ["has", "live"]], IS_POINT],
           paint: {
+            "circle-opacity": ["case", DIMMED, 0.35, 1],
+            "circle-stroke-opacity": ["case", DIMMED, 0.35, 1],
             "circle-radius": 7,
             "circle-color": ["get", "color"],
             "circle-stroke-width": ["match", ["get", "status"], "GROUNDED", 3, 1.5],
@@ -150,7 +204,7 @@ export function MapPage() {
             },
           });
         }
-        instance.on("click", ["objects", "live"], (event: maplibregl.MapLayerMouseEvent) => {
+        instance.on("click", CLICKABLE, (event: maplibregl.MapLayerMouseEvent) => {
           const feature = event.features?.[0];
           if (feature) {
             const { objectType, key } = feature.properties as Feature["properties"];
@@ -158,7 +212,7 @@ export function MapPage() {
           }
         });
         const hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
-        instance.on("mousemove", ["objects", "live"], (event: maplibregl.MapLayerMouseEvent) => {
+        instance.on("mousemove", CLICKABLE, (event: maplibregl.MapLayerMouseEvent) => {
           const feature = event.features?.[0];
           if (!feature) return;
           const properties = feature.properties as Feature["properties"];
@@ -169,7 +223,7 @@ export function MapPage() {
             .setText([properties.title, properties.status, fix].filter(Boolean).join(" · "))
             .addTo(instance);
         });
-        instance.on("mouseleave", ["objects", "live"], () => {
+        instance.on("mouseleave", CLICKABLE, () => {
           instance.getCanvas().style.cursor = "";
           hover.remove();
         });
@@ -189,7 +243,7 @@ export function MapPage() {
     if (!instance || (!objects.data && !live.data)) return;
     const apply = () => {
       const source = instance.getSource("objects") as maplibregl.GeoJSONSource | undefined;
-      source?.setData({ type: "FeatureCollection", features } as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
+      source?.setData({ type: "FeatureCollection", features: shown } as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
       const box = bounds(features);
       if (box && !fitted.current) {
         instance.fitBounds(box, { padding: 60, maxZoom: 14, duration: 0 });
@@ -198,7 +252,7 @@ export function MapPage() {
     };
     if (instance.isStyleLoaded() && instance.getSource("objects")) apply();
     else instance.once("load", apply);
-  }, [features, objects.data, live.data]);
+  }, [features, shown, objects.data, live.data]);
 
   return (
     <div className="space-y-3">
@@ -207,19 +261,32 @@ export function MapPage() {
           <h1 className="text-xl font-semibold">Map</h1>
           <p className="text-sm text-stone-500">
             Every object with a position. Arrows are live, pointing where each is heading; they fade after {STALE_AFTER_S} s without a
-            fix. Click one to open it. Grounded drones have a red ring. This map only shows; it sends nothing to any vehicle.
+            fix. Areas and tracks whose time window touches today are drawn bold; other days are faded. Click anything to open it.
+            Grounded drones have a red ring. This map only shows; it sends nothing to any vehicle.
           </p>
         </div>
-        <ul className="flex flex-wrap gap-3 text-xs">
-          {mapped.map((t) => (
-            <li key={t.api_name} className="flex items-center gap-1.5">
-              <span aria-hidden="true" className="size-2.5 rounded-full" style={{ background: t.ui.color ?? "#78716c" }} />
-              <Link to={`/types/${t.api_name}`} className="hover:underline">
+        <div className="flex flex-wrap items-center gap-3 text-xs" role="group" aria-label="Layers">
+          {mapped.map((t) => {
+            const on = !hidden.has(t.api_name);
+            return (
+              <button
+                key={t.api_name}
+                type="button"
+                aria-pressed={on}
+                onClick={() => toggle(t.api_name)}
+                title={on ? `Hide ${t.display_name}` : `Show ${t.display_name}`}
+                className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${on ? "border-stone-300 dark:border-stone-700" : "border-dashed border-stone-300 text-stone-400 dark:border-stone-700"}`}
+              >
+                <span aria-hidden="true" className="size-2.5 rounded-full" style={{ background: on ? (t.ui.color ?? "#78716c") : "transparent", border: `1px solid ${t.ui.color ?? "#78716c"}` }} />
                 {t.display_name}
-              </Link>
-            </li>
-          ))}
-        </ul>
+              </button>
+            );
+          })}
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={todayOnly} onChange={(e) => setTodayOnly(e.target.checked)} />
+            Today only
+          </label>
+        </div>
       </header>
       <ErrorBox error={types.error ?? objects.error ?? live.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
       {types.loading && !types.data && <Loading />}
@@ -227,7 +294,7 @@ export function MapPage() {
       <div ref={container} className="h-[70vh] w-full overflow-hidden rounded-xl border border-stone-200 dark:border-stone-800" aria-label="Map of objects" role="region" />
       {(objects.data || live.data) && (
         <p className="text-xs text-stone-500">
-          {features.length} object(s) on the map, {liveRows.length} live · positions refreshed every {LIVE_REFRESH_MS / 1000} s
+          {shown.length} of {features.length} object(s) shown, {liveRows.length} live · positions refreshed every {LIVE_REFRESH_MS / 1000} s
         </p>
       )}
       {liveRows.length > 0 && (

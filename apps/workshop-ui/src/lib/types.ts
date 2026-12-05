@@ -171,3 +171,15 @@ export type TriageQueue = {
   warning: string | null;
   items: { object: OntologyObject; evidence: Evidence[] }[] | null;
 };
+
+/** GET /v1/positions/{type}/latest: each object's newest fix in the window, by the server's clock. */
+export type LatestPosition = {
+  primary_key: string;
+  time: string;
+  lon: number;
+  lat: number;
+  alt_m: number | null;
+  heading_deg: number | null;
+  speed_mps: number | null;
+};
+export type LatestPositions = { object_type: string; as_of: string; positions: LatestPosition[] };

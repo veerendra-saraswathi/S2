@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { Badge, Empty, ErrorBox, Loading, statusTone } from "../components/ui";
+import { flightAlerts, reportingAlerts, sortAlerts, worstByObject, type FlightContext } from "../lib/alerts";
 import { useAuth } from "../lib/auth";
 import { bounds, describeFix, STALE_AFTER_S, toFeatures, withLive, type Feature } from "../lib/geo";
 import { geoProperty } from "../lib/ontology";
@@ -52,6 +53,10 @@ const DOT = () =>
 
 const LIVE_REFRESH_MS = 2_000;
 const CLICKABLE = ["shapes-fill", "shapes-line", "objects", "live"];
+const ALERT_REFRESH_MS = 5_000;
+/** At most this many live objects are checked against their flights per round. */
+const ALERT_CHECK_LIMIT = 25;
+const ALERT_COLORS = { breach: "#dc2626", warning: "#d97706" } as const;
 const HIDDEN_KEY = "workshop.map.hidden";
 
 // Dim what has a time window that misses today (an old flight, a lapsed permit).
@@ -117,6 +122,59 @@ export function MapPage() {
     () => features.filter((f) => !hidden.has(f.properties.objectType) && !(todayOnly && f.properties.current === false)),
     [features, hidden, todayOnly],
   );
+  // Alerts: each fresh live object against its flights, their permits and its height.
+  // Only with a flight record to check against (S1.a's flight-compliance pack).
+  const hasFlights = (types.data ?? []).some((t) => t.api_name === "Flight");
+  const fresh = features.filter((f) => f.properties.live && !f.properties.stale).slice(0, ALERT_CHECK_LIMIT);
+  const freshKey = fresh.map((f) => `${f.properties.objectType}/${f.properties.key}`).join(",");
+  const contexts = useResource(
+    hasFlights && fresh.length ? `alerts:${freshKey}` : null,
+    async () => {
+      const since = new Date(Date.now() - 30_000).toISOString();
+      const entries = await Promise.all(
+        fresh.map(async ({ properties: p }) => {
+          const [flights, height] = await Promise.all([
+            api.linked(p.objectType, p.key, "flights").catch(() => []),
+            api
+              .timeseries(p.objectType, p.key, "relativeAltitude", { start: since, limit: 1 })
+              .then((t) => t.points.at(-1)?.value ?? null)
+              .catch(() => null),
+          ]);
+          const today = new Date().toDateString();
+          const relevant = flights.filter((f) => new Date(String(f.properties.plannedStart)).toDateString() === today);
+          const permits = Object.fromEntries(
+            await Promise.all(
+              relevant.map(async (f) => [f.primary_key, (await api.linked("Flight", f.primary_key, "authorisedBy").catch(() => []))[0]] as const),
+            ),
+          );
+          const context: FlightContext = { heightM: height, flights: relevant, permits };
+          return [`${p.objectType}/${p.key}`, context] as const;
+        }),
+      );
+      return new Map(entries);
+    },
+    ALERT_REFRESH_MS,
+  );
+  const alerts = useMemo(
+    () =>
+      sortAlerts(
+        features.flatMap((f) => {
+          const context = contexts.data?.get(`${f.properties.objectType}/${f.properties.key}`);
+          return [...reportingAlerts(f), ...(context ? flightAlerts(f, context) : [])];
+        }),
+      ),
+    [features, contexts.data],
+  );
+  const worst = useMemo(() => worstByObject(alerts), [alerts]);
+  const drawn = useMemo(
+    () =>
+      shown.map((f) => {
+        const alert = worst.get(`${f.properties.objectType}/${f.properties.key}`);
+        return alert ? { ...f, properties: { ...f.properties, alert } } : f;
+      }),
+    [shown, worst],
+  );
+
   const liveRows = shown
     .filter((f) => f.properties.live)
     .sort((a, b) => a.properties.title.localeCompare(b.properties.title));
@@ -177,6 +235,19 @@ export function MapPage() {
             "circle-color": ["get", "color"],
             "circle-stroke-width": ["match", ["get", "status"], "GROUNDED", 3, 1.5],
             "circle-stroke-color": ["match", ["get", "status"], "GROUNDED", "#dc2626", "#ffffff"],
+          },
+        });
+        // A ring around anything with an alert, under its marker: red for a breach, amber for a warning.
+        instance.addLayer({
+          id: "alert-ring",
+          type: "circle",
+          source: "objects",
+          filter: ["all", ["has", "alert"], IS_POINT],
+          paint: {
+            "circle-radius": 15,
+            "circle-color": "rgba(0,0,0,0)",
+            "circle-stroke-width": 3,
+            "circle-stroke-color": ["match", ["get", "alert"], "breach", ALERT_COLORS.breach, ALERT_COLORS.warning],
           },
         });
         const arrow = ARROW();
@@ -243,7 +314,7 @@ export function MapPage() {
     if (!instance || (!objects.data && !live.data)) return;
     const apply = () => {
       const source = instance.getSource("objects") as maplibregl.GeoJSONSource | undefined;
-      source?.setData({ type: "FeatureCollection", features: shown } as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
+      source?.setData({ type: "FeatureCollection", features: drawn } as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
       const box = bounds(features);
       if (box && !fitted.current) {
         instance.fitBounds(box, { padding: 60, maxZoom: 14, duration: 0 });
@@ -252,7 +323,7 @@ export function MapPage() {
     };
     if (instance.isStyleLoaded() && instance.getSource("objects")) apply();
     else instance.once("load", apply);
-  }, [features, shown, objects.data, live.data]);
+  }, [features, drawn, objects.data, live.data]);
 
   return (
     <div className="space-y-3">
@@ -296,6 +367,37 @@ export function MapPage() {
         <p className="text-xs text-stone-500">
           {shown.length} of {features.length} object(s) shown, {liveRows.length} live · positions refreshed every {LIVE_REFRESH_MS / 1000} s
         </p>
+      )}
+      {hasFlights && (
+        <section aria-label="Alerts" className="space-y-1">
+          <h2 className="text-sm font-semibold">
+            Alerts {alerts.length > 0 && <span className="font-normal text-stone-500">({alerts.length})</span>}
+          </h2>
+          {alerts.length === 0 ? (
+            <p className="text-xs text-stone-500">
+              None. Each live drone is checked every {ALERT_REFRESH_MS / 1000} s: still reporting, flying only within a flight planned for
+              now, that flight authorised, inside its planned area and its permit's area and window, and below the lower ceiling.
+              Height is the autopilot&apos;s height above take-off.
+            </p>
+          ) : (
+            <ul className="divide-y divide-stone-100 text-sm dark:divide-stone-800">
+              {alerts.map((a) => (
+                <li key={`${a.objectType}/${a.key}/${a.code}`} className="flex flex-wrap items-baseline gap-2 py-1">
+                  <Badge tone={a.severity === "breach" ? "red" : "amber"}>{a.severity === "breach" ? "Breach" : "Warning"}</Badge>
+                  <Link to={`/objects/${a.objectType}/${encodeURIComponent(a.key)}`} className="font-medium hover:underline">
+                    {a.title}
+                  </Link>
+                  <span>{a.message}</span>
+                  {a.flight && (
+                    <Link to={`/flights/${encodeURIComponent(a.flight)}`} className="text-xs text-stone-500 hover:underline">
+                      open {a.flight}
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
       {liveRows.length > 0 && (
         <section aria-label="Live objects" className="overflow-x-auto">

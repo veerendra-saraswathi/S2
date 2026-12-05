@@ -86,6 +86,12 @@ function sameDay(iso: unknown, now: Date): boolean {
   return !Number.isNaN(t.getTime()) && t.toDateString() === now.toDateString();
 }
 
+/** The flight with the latest planned start; the first on record among equals. */
+export function latestStarted(flights: OntologyObject[]): OntologyObject {
+  const start = (f: OntologyObject) => Date.parse(String(f.properties.plannedStart));
+  return flights.reduce((best, f) => (start(f) > start(best) ? f : best));
+}
+
 function clock(iso: unknown): string {
   const t = new Date(String(iso));
   return Number.isNaN(t.getTime()) ? "?" : t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -143,8 +149,9 @@ export function flightAlerts(feature: Feature, context: FlightContext, now: Date
     return alerts;
   }
 
-  // Judge against the flight planned for now (the first, if the record holds more than one).
-  const flight = live[0];
+  // Judge against the flight planned for now. When the record holds more than one, the one
+  // that started last: a newer plan for the same time replaces the earlier ones.
+  const flight = latestStarted(live);
   const f = flight.properties;
   const id = flight.primary_key;
   if (f.status === "PLANNED") raise("breach", "NOT_AUTHORISED", `${id} is planned but not authorised`, id);

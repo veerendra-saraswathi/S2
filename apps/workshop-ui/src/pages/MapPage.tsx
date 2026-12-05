@@ -278,6 +278,9 @@ export function MapPage() {
           <Link to="/map/3d" className="text-sm hover:underline">
             3D view
           </Link>
+          <Link to="/plan" className="text-sm hover:underline">
+            Plan a flight
+          </Link>
         </div>
       </header>
       <ErrorBox error={types.error ?? objects.error ?? live.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />

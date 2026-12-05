@@ -20,6 +20,7 @@ import { TypePage } from "./pages/TypePage";
 const MapPage = lazy(() => import("./pages/MapPage").then((m) => ({ default: m.MapPage })));
 // Cesium is larger still: the 3D view is its own chunk too.
 const Map3DPage = lazy(() => import("./pages/Map3DPage").then((m) => ({ default: m.Map3DPage })));
+const PlanPage = lazy(() => import("./pages/PlanPage").then((m) => ({ default: m.PlanPage })));
 const ReplayPage = lazy(() => import("./pages/ReplayPage").then((m) => ({ default: m.ReplayPage })));
 
 type Readiness = { status: "ready" | "not_ready"; checks: Record<string, boolean> };
@@ -163,6 +164,14 @@ export const routes = [
         element: (
           <Suspense fallback={<Loading label="Loading the 3D view…" />}>
             <Map3DPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "plan",
+        element: (
+          <Suspense fallback={<Loading label="Loading the planner…" />}>
+            <PlanPage />
           </Suspense>
         ),
       },

@@ -183,3 +183,7 @@ export type LatestPosition = {
   speed_mps: number | null;
 };
 export type LatestPositions = { object_type: string; as_of: string; positions: LatestPosition[] };
+
+/** GET /v1/objects/{type}/{key}/positions: an object's fixes in a window, oldest first. */
+export type PositionPoint = Omit<LatestPosition, "primary_key">;
+export type Positions = { object_type: string; primary_key: string; points: PositionPoint[] };

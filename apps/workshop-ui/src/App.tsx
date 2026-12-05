@@ -18,6 +18,7 @@ import { TypePage } from "./pages/TypePage";
 
 // MapLibre is most of the bundle: load it only when the map is opened.
 const MapPage = lazy(() => import("./pages/MapPage").then((m) => ({ default: m.MapPage })));
+const ReplayPage = lazy(() => import("./pages/ReplayPage").then((m) => ({ default: m.ReplayPage })));
 
 type Readiness = { status: "ready" | "not_ready"; checks: Record<string, boolean> };
 
@@ -152,6 +153,14 @@ export const routes = [
         element: (
           <Suspense fallback={<Loading label="Loading the map…" />}>
             <MapPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "replay/:type/:key",
+        element: (
+          <Suspense fallback={<Loading label="Loading the replay…" />}>
+            <ReplayPage />
           </Suspense>
         ),
       },

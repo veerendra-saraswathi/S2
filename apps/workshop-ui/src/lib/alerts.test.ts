@@ -85,6 +85,19 @@ describe("flight alerts", () => {
     expect(codes(drone(), ctx({ flights: [flight({ status: "REFUSED" })] }))).toEqual(["NO_FLIGHT"]);
   });
 
+  it("judges against the flight that started last when several cover now", () => {
+    // An earlier, lower flight still covers now; the newer one, with a higher ceiling, is flown.
+    const older = flight({ plannedStart: at(13), plannedCeilingM: 40 }, "FLT-OLD");
+    const newer = flight({ plannedStart: at(14, 30) }, "FLT-NEW");
+    const permits = { "FLT-OLD": permit(), "FLT-NEW": permit() };
+    expect(codes(drone(), ctx({ flights: [older, newer], permits }))).toEqual([]);
+    expect(codes(drone(), ctx({ flights: [newer, older], permits }))).toEqual([]);
+    // A newer flight that has not started yet does not replace the one flying now.
+    const later = flight({ plannedStart: at(15, 30) }, "FLT-LATER");
+    const [alert] = flightAlerts(drone(), ctx({ flights: [older, later], permits }), NOW);
+    expect([alert.code, alert.flight]).toEqual(["ABOVE_CEILING", "FLT-OLD"]);
+  });
+
   it("flags a flight that is only planned", () => {
     expect(codes(drone(), ctx({ flights: [flight({ status: "PLANNED" })] }))).toEqual(["NOT_AUTHORISED"]);
   });

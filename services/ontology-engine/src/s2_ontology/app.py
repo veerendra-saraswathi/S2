@@ -17,7 +17,17 @@ from s2_common.logging import configure_logging
 from s2_common.opa import OpaClient
 from s2_common.settings import Settings, get_settings
 from s2_ontology import __version__
-from s2_ontology.api import actions, audit, documents, health, objects, ontology, positions, triage
+from s2_ontology.api import (
+    actions,
+    audit,
+    documents,
+    health,
+    objects,
+    ontology,
+    positions,
+    timeseries,
+    triage,
+)
 from s2_ontology.db.session import make_engine, make_session_factory
 from s2_ontology.domain.documents import DocumentStore, S3DocumentStore
 from s2_ontology.domain.errors import DomainError
@@ -105,6 +115,6 @@ def create_app(
         message = "the request conflicts with a concurrent change; nothing was applied, retry"
         return JSONResponse(status_code=409, content={"detail": {"message": message}})
 
-    for module in (health, ontology, objects, positions, actions, audit, triage, documents):
+    for module in (health, ontology, objects, positions, timeseries, actions, audit, triage, documents):
         app.include_router(module.router)
     return app

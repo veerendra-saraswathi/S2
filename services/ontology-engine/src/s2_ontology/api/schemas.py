@@ -439,6 +439,19 @@ class LatestPositionsOut(BaseModel):
     positions: list[LatestPosition]
 
 
+class LatestReading(TimeseriesPoint):
+    primary_key: str
+
+
+class LatestReadingsOut(BaseModel):
+    object_type: str
+    property: str
+    metric: str
+    unit: str | None
+    as_of: datetime  # the server's clock, so a client can age each reading without trusting its own
+    readings: list[LatestReading]
+
+
 class WritebackOut(_Out):
     id: uuid.UUID
     connector: str

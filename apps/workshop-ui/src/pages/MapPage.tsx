@@ -4,12 +4,12 @@ import * as maplibregl from "maplibre-gl";
 // MapLibre runs its tile work in a module worker that it locates relative to its own file,
 // which Vite's bundling moves. Let Vite build the worker and tell MapLibre where it is.
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { Empty, ErrorBox, Loading } from "../components/ui";
+import { Badge, Empty, ErrorBox, Loading, statusTone } from "../components/ui";
 import { useAuth } from "../lib/auth";
-import { bounds, toFeatures, type Feature } from "../lib/geo";
+import { bounds, describeFix, STALE_AFTER_S, toFeatures, withLive, type Feature } from "../lib/geo";
 import { geoProperty } from "../lib/ontology";
 import { useResource } from "../lib/useResource";
 
@@ -20,6 +20,37 @@ const ATTRIBUTION = import.meta.env.VITE_MAP_ATTRIBUTION ?? "© OpenStreetMap co
 const HYDERABAD: [number, number] = [78.38, 17.44];
 
 maplibregl.setWorkerUrl(workerUrl);
+
+// The live layer's markers, drawn once as signed-distance images so the type's colour can tint them.
+const ICON_PX = 32;
+function icon(draw: (g: CanvasRenderingContext2D) => void): ImageData | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = ICON_PX;
+  const g = canvas.getContext("2d");
+  if (!g) return null;
+  g.fillStyle = "#000";
+  draw(g);
+  return g.getImageData(0, 0, ICON_PX, ICON_PX);
+}
+const ARROW = () =>
+  icon((g) => {
+    // Points up (north); MapLibre turns it by the heading.
+    g.beginPath();
+    g.moveTo(16, 2);
+    g.lineTo(28, 29);
+    g.lineTo(16, 22);
+    g.lineTo(4, 29);
+    g.closePath();
+    g.fill();
+  });
+const DOT = () =>
+  icon((g) => {
+    g.beginPath();
+    g.arc(16, 16, 9, 0, 2 * Math.PI);
+    g.fill();
+  });
+
+const LIVE_REFRESH_MS = 2_000;
 
 export function MapPage() {
   const { api } = useAuth();
@@ -38,6 +69,28 @@ export function MapPage() {
     },
     10_000,
   );
+  // The live layer: every type's newest fixes, polled. A type without a telemetry store or
+  // without readable positions answers an error; it is simply not live.
+  const live = useResource(
+    mapped.length ? `live:${mapped.map((t) => t.api_name).join(",")}` : null,
+    async () => {
+      // Only point positions are tracked live; shapes (areas, tracks) are records, not fixes.
+      const tracked = mapped.filter((t) => t.properties.some((p) => p.data_type === "geopoint" && p.status !== "deprecated"));
+      const answers = await Promise.allSettled(tracked.map((t) => api.latestPositions(t.api_name)));
+      return tracked.flatMap((t, i) => {
+        const answer = answers[i];
+        return answer.status === "fulfilled" ? [{ type: t, latest: answer.value }] : [];
+      });
+    },
+    LIVE_REFRESH_MS,
+  );
+  const features = useMemo(
+    () => (live.data ?? []).reduce((all, { type, latest }) => withLive(all, type, latest), objects.data ?? []),
+    [objects.data, live.data],
+  );
+  const liveRows = features
+    .filter((f) => f.properties.live)
+    .sort((a, b) => a.properties.title.localeCompare(b.properties.title));
 
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -64,6 +117,7 @@ export function MapPage() {
           id: "objects",
           type: "circle",
           source: "objects",
+          filter: ["!", ["has", "live"]],
           paint: {
             "circle-radius": 7,
             "circle-color": ["get", "color"],
@@ -71,7 +125,32 @@ export function MapPage() {
             "circle-stroke-color": ["match", ["get", "status"], "GROUNDED", "#dc2626", "#ffffff"],
           },
         });
-        instance.on("click", "objects", (event: maplibregl.MapLayerMouseEvent) => {
+        const arrow = ARROW();
+        const dot = DOT();
+        if (arrow && dot) {
+          instance.addImage("live-arrow", arrow, { sdf: true });
+          instance.addImage("live-dot", dot, { sdf: true });
+          instance.addLayer({
+            id: "live",
+            type: "symbol",
+            source: "objects",
+            filter: ["has", "live"],
+            layout: {
+              "icon-image": ["case", ["get", "hasHeading"], "live-arrow", "live-dot"],
+              "icon-size": 0.9,
+              "icon-rotate": ["get", "heading"],
+              "icon-rotation-alignment": "map",
+              "icon-allow-overlap": true,
+            },
+            paint: {
+              "icon-color": ["get", "color"],
+              "icon-halo-color": ["match", ["get", "status"], "GROUNDED", "#dc2626", "#ffffff"],
+              "icon-halo-width": 2,
+              "icon-opacity": ["case", ["get", "stale"], 0.35, 1],
+            },
+          });
+        }
+        instance.on("click", ["objects", "live"], (event: maplibregl.MapLayerMouseEvent) => {
           const feature = event.features?.[0];
           if (feature) {
             const { objectType, key } = feature.properties as Feature["properties"];
@@ -79,17 +158,18 @@ export function MapPage() {
           }
         });
         const hover = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10 });
-        instance.on("mousemove", "objects", (event: maplibregl.MapLayerMouseEvent) => {
+        instance.on("mousemove", ["objects", "live"], (event: maplibregl.MapLayerMouseEvent) => {
           const feature = event.features?.[0];
           if (!feature) return;
-          const { title, status } = feature.properties as Feature["properties"];
+          const properties = feature.properties as Feature["properties"];
+          const fix = properties.live ? describeFix(properties) : "";
           instance.getCanvas().style.cursor = "pointer";
           hover
             .setLngLat(event.lngLat)
-            .setText(status ? `${title} · ${status}` : title)
+            .setText([properties.title, properties.status, fix].filter(Boolean).join(" · "))
             .addTo(instance);
         });
-        instance.on("mouseleave", "objects", () => {
+        instance.on("mouseleave", ["objects", "live"], () => {
           instance.getCanvas().style.cursor = "";
           hover.remove();
         });
@@ -106,8 +186,7 @@ export function MapPage() {
 
   useEffect(() => {
     const instance = map.current;
-    const features = objects.data;
-    if (!instance || !features) return;
+    if (!instance || (!objects.data && !live.data)) return;
     const apply = () => {
       const source = instance.getSource("objects") as maplibregl.GeoJSONSource | undefined;
       source?.setData({ type: "FeatureCollection", features } as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
@@ -119,14 +198,17 @@ export function MapPage() {
     };
     if (instance.isStyleLoaded() && instance.getSource("objects")) apply();
     else instance.once("load", apply);
-  }, [objects.data]);
+  }, [features, objects.data, live.data]);
 
   return (
     <div className="space-y-3">
       <header className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold">Map</h1>
-          <p className="text-sm text-stone-500">Every object with a position. Click one to open it. Grounded drones have a red ring.</p>
+          <p className="text-sm text-stone-500">
+            Every object with a position. Arrows are live, pointing where each is heading; they fade after {STALE_AFTER_S} s without a
+            fix. Click one to open it. Grounded drones have a red ring. This map only shows; it sends nothing to any vehicle.
+          </p>
         </div>
         <ul className="flex flex-wrap gap-3 text-xs">
           {mapped.map((t) => (
@@ -139,14 +221,43 @@ export function MapPage() {
           ))}
         </ul>
       </header>
-      <ErrorBox error={types.error ?? objects.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
+      <ErrorBox error={types.error ?? objects.error ?? live.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
       {types.loading && !types.data && <Loading />}
       {types.data && mapped.length === 0 && <Empty>No object type has a position property.</Empty>}
       <div ref={container} className="h-[70vh] w-full overflow-hidden rounded-xl border border-stone-200 dark:border-stone-800" aria-label="Map of objects" role="region" />
-      {objects.data && (
+      {(objects.data || live.data) && (
         <p className="text-xs text-stone-500">
-          {objects.data.length} object(s) on the map · refreshed every 10 s
+          {features.length} object(s) on the map, {liveRows.length} live · positions refreshed every {LIVE_REFRESH_MS / 1000} s
         </p>
+      )}
+      {liveRows.length > 0 && (
+        <section aria-label="Live objects" className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-xs text-stone-500">
+              <tr>
+                <th className="py-1 pr-3 font-medium">Object</th>
+                <th className="py-1 pr-3 font-medium">Status</th>
+                <th className="py-1 pr-3 font-medium">Latest fix</th>
+              </tr>
+            </thead>
+            <tbody>
+              {liveRows.map(({ properties: p }) => (
+                <tr key={`${p.objectType}/${p.key}`} className={p.stale ? "text-stone-400" : undefined}>
+                  <td className="py-1 pr-3">
+                    <Link to={`/objects/${p.objectType}/${encodeURIComponent(p.key)}`} className="hover:underline">
+                      {p.title}
+                    </Link>
+                  </td>
+                  <td className="py-1 pr-3">{p.status ? <Badge tone={statusTone(p.status)}>{p.status}</Badge> : "—"}</td>
+                  <td className="py-1 pr-3 tabular-nums">
+                    {describeFix(p)}
+                    {p.stale && " · not reporting"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
     </div>
   );

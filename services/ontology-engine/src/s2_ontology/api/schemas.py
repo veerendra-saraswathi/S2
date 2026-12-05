@@ -429,6 +429,16 @@ class PositionsOut(BaseModel):
     points: list[PositionPoint]
 
 
+class LatestPosition(PositionPoint):
+    primary_key: str
+
+
+class LatestPositionsOut(BaseModel):
+    object_type: str
+    as_of: datetime  # the server's clock, so a client can age each fix without trusting its own
+    positions: list[LatestPosition]
+
+
 class WritebackOut(_Out):
     id: uuid.UUID
     connector: str

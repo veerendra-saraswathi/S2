@@ -5,7 +5,7 @@ import { coerce } from "../components/ParamForm";
 import { DRN3, DRONE } from "../test/fixtures";
 import { Api, ApiError, query, toApiError } from "./api";
 import { rolesOf } from "./auth";
-import { bounds, toFeatures } from "./geo";
+import { bounds, describeFix, formatAge, toFeatures, withLive } from "./geo";
 import { columnProperties, formatValue, keyParameter, titleOf } from "./ontology";
 
 const json = (status: number, body: unknown) =>
@@ -97,6 +97,50 @@ describe("the map's data", () => {
       [78.3483, 17.4239],
     ]);
     expect(bounds([])).toBeNull();
+  });
+});
+
+describe("the live layer", () => {
+  const fix = (key: string, ageS: number, extra: Partial<{ heading_deg: number | null; alt_m: number | null }> = {}) => ({
+    primary_key: key,
+    time: new Date(Date.parse("2026-12-05T12:00:00Z") - ageS * 1000).toISOString(),
+    lon: 78.4,
+    lat: 17.5,
+    alt_m: 60,
+    heading_deg: 270,
+    speed_mps: 8,
+    ...extra,
+  });
+  const latest = (...positions: ReturnType<typeof fix>[]) => ({ object_type: "CommercialDrone", as_of: "2026-12-05T12:00:00Z", positions });
+
+  it("moves a registered object to its newest fix and keeps its title and status", () => {
+    const [moved] = withLive(toFeatures(DRONE, [DRN3]), DRONE, latest(fix("DRN-0003", 3)));
+    expect(moved.geometry).toEqual({ type: "Point", coordinates: [78.4, 17.5] });
+    expect(moved.properties).toMatchObject({ title: "Garuda-3", status: "READY", live: true, heading: 270, hasHeading: true, altM: 60, ageS: 3, stale: false });
+  });
+
+  it("leaves objects without a fix where they were, and adds fixes for unregistered keys", () => {
+    const features = withLive(toFeatures(DRONE, [DRN3]), DRONE, latest(fix("DRN-0099", 1)));
+    expect(features).toHaveLength(2);
+    expect(features[0].properties.live).toBeUndefined();
+    expect(features[1].properties).toMatchObject({ key: "DRN-0099", title: "DRN-0099", live: true, color: "#534AB7" });
+  });
+
+  it("marks a fix older than 15 s stale, and a missing heading as such", () => {
+    const [f] = withLive([], DRONE, latest(fix("DRN-1", 20, { heading_deg: null, alt_m: null })));
+    expect(f.properties).toMatchObject({ stale: true, hasHeading: false, heading: 0, altM: null });
+  });
+
+  it("only touches its own type", () => {
+    const other = { ...DRONE, api_name: "GroundRobot" };
+    const [unchanged] = withLive(toFeatures(DRONE, [DRN3]), other, latest(fix("DRN-0003", 1))).slice(0, 1);
+    expect(unchanged.properties.live).toBeUndefined();
+  });
+
+  it("describes a fix in one line", () => {
+    expect(describeFix({ altM: 59.6, speedMps: 8, ageS: 3 })).toBe("60 m AMSL · 8.0 m/s · 3 s ago");
+    expect(describeFix({ altM: null, speedMps: null, ageS: 125 })).toBe("2 min ago");
+    expect(formatAge(7300)).toBe("2 h");
   });
 });
 

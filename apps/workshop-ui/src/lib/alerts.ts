@@ -1,50 +1,39 @@
 // The operations map's alerts: what a live drone is doing that its flight record does not
-// allow. Read against S1.a's flight-compliance pack (Flight, FlightAuthorisation) when it is
-// loaded; without it, only "not reporting" applies.
+// allow.
 //
-// These are display checks, worked out in the browser from what the Workshop can read. They
-// decide nothing and send nothing: the record, the gate and the closer stay the authority.
+// They are recorded, not worked out here. S1.a's flight monitor checks every live drone
+// against its flight, that flight's plan and its permit, and records what it finds as
+// FlightAlert objects (S1.a's flight-compliance pack); the map reads the open ones from the
+// triage queues over FlightAlert. The one check left in the browser is "not reporting",
+// which needs nothing but the fix. None of this decides or sends anything: the record, the
+// gate and the closer stay the authority.
 
 import type { Feature } from "./geo";
 import type { GeoJsonGeometry, OntologyObject } from "./types";
 
 export type Severity = "breach" | "warning";
 
-export type AlertCode =
-  | "NOT_REPORTING"
-  | "NO_FLIGHT"
-  | "OUTSIDE_TIME"
-  | "NOT_AUTHORISED"
-  | "OUTSIDE_PLANNED_AREA"
-  | "PERMIT_NOT_GRANTED"
-  | "OUTSIDE_PERMIT_WINDOW"
-  | "OUTSIDE_PERMIT_AREA"
-  | "ABOVE_CEILING";
+/** The object type whose alerts are recorded, and the type they are raised for. */
+export const ALERT_TYPE = "FlightAlert";
+export const ALERT_SUBJECT_TYPE = "CommercialDrone";
 
 export type Alert = {
   objectType: string;
   key: string;
   title: string;
   severity: Severity;
-  code: AlertCode;
+  code: string;
   message: string;
   /** The flight the alert is about, when there is one. */
   flight?: string;
+  /** Set for a recorded alert: its FlightAlert key, since when, and whether acknowledged. */
+  id?: string;
+  since?: string;
+  acknowledged?: boolean;
 };
 
-/** Above this height (m above take-off) a drone counts as flying. */
-export const AIRBORNE_ABOVE_M = 2;
-/** Without a height reading, moving faster than this (m/s) counts as flying. */
-export const AIRBORNE_FASTER_THAN_MPS = 1;
-
-/** What the map read about one live object: its flights, their permits, its height. */
-export type FlightContext = {
-  /** Height above the take-off point, from the latest reading; null if none is recent. */
-  heightM: number | null;
-  flights: OntologyObject[];
-  /** The permit each flight is authorised by, by flight key. */
-  permits: Record<string, OntologyObject | undefined>;
-};
+/** A map feature that carries an alert: drawn with a ring in the alert's colour. */
+export type AlertFeature = Feature & { properties: Feature["properties"] & { alert: Severity } };
 
 // --------------------------------------------------------------------------- geometry
 
@@ -72,32 +61,11 @@ export function contains(geometry: GeoJsonGeometry, point: [number, number]): bo
   return null;
 }
 
-// --------------------------------------------------------------------------- rules
+// --------------------------------------------------------------------------- alerts
 
-function within(start: unknown, end: unknown, now: number): boolean | null {
-  const from = Date.parse(String(start));
-  const until = Date.parse(String(end));
-  if (Number.isNaN(from) || Number.isNaN(until)) return null;
-  return from <= now && now <= until;
-}
+export const ALERT_COLORS = { breach: "#dc2626", warning: "#d97706" } as const;
 
-function sameDay(iso: unknown, now: Date): boolean {
-  const t = new Date(String(iso));
-  return !Number.isNaN(t.getTime()) && t.toDateString() === now.toDateString();
-}
-
-/** The flight with the latest planned start; the first on record among equals. */
-export function latestStarted(flights: OntologyObject[]): OntologyObject {
-  const start = (f: OntologyObject) => Date.parse(String(f.properties.plannedStart));
-  return flights.reduce((best, f) => (start(f) > start(best) ? f : best));
-}
-
-function clock(iso: unknown): string {
-  const t = new Date(String(iso));
-  return Number.isNaN(t.getTime()) ? "?" : t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const severityOf = (value: unknown): Severity => (value === "WARNING" ? "warning" : "breach");
 const isShape = (v: unknown): v is GeoJsonGeometry => typeof v === "object" && v !== null && "type" in v && "coordinates" in v;
 
 /** A live object that has stopped reporting. Needs nothing but the fix. */
@@ -116,72 +84,51 @@ export function reportingAlerts(feature: Feature): Alert[] {
   ];
 }
 
-/** A flying object against the flight it should be on, that flight's plan and its permit. */
-export function flightAlerts(feature: Feature, context: FlightContext, now: Date = new Date()): Alert[] {
-  const p = feature.properties;
-  if (!p.live || p.stale || feature.geometry.type !== "Point") return [];
-  const flying =
-    context.heightM !== null ? context.heightM > AIRBORNE_ABOVE_M : (p.speedMps ?? 0) > AIRBORNE_FASTER_THAN_MPS;
-  if (!flying) return [];
+/** A recorded FlightAlert as the map lists it, titled by its drone's title where known. */
+export function recordedAlert(alert: OntologyObject, titles: Map<string, string> = new Map()): Alert {
+  const p = alert.properties;
+  const drone = String(p.droneId ?? "");
+  return {
+    objectType: ALERT_SUBJECT_TYPE,
+    key: drone,
+    title: titles.get(drone) ?? drone,
+    severity: severityOf(p.severity),
+    code: String(p.code ?? ""),
+    message: String(p.message ?? ""),
+    flight: typeof p.flightId === "string" ? p.flightId : undefined,
+    id: alert.primary_key,
+    since: typeof p.firstAt === "string" ? p.firstAt : undefined,
+    acknowledged: p.acknowledged === true,
+  };
+}
 
-  const at = now.getTime();
-  const point = feature.geometry.coordinates as [number, number];
-  const alerts: Alert[] = [];
-  const raise = (severity: Severity, code: AlertCode, message: string, flight?: string) =>
-    alerts.push({ objectType: p.objectType, key: p.key, title: p.title, severity, code, message, flight });
+/** Recorded alerts, and the browser's own where nothing recorded says the same. */
+export function mergeAlerts(recorded: Alert[], own: Alert[]): Alert[] {
+  const said = new Set(recorded.map((a) => `${a.objectType}/${a.key}/${a.code}`));
+  return [...recorded, ...own.filter((a) => !said.has(`${a.objectType}/${a.key}/${a.code}`))];
+}
 
-  const live = context.flights.filter(
-    (f) => f.properties.status !== "REFUSED" && within(f.properties.plannedStart, f.properties.plannedEnd, at) === true,
-  );
-  if (live.length === 0) {
-    const todays = context.flights.filter((f) => f.properties.status !== "REFUSED" && sameDay(f.properties.plannedStart, now));
-    if (todays.length) {
-      const f = todays[0];
-      raise(
-        "breach",
-        "OUTSIDE_TIME",
-        `Flying outside its planned time: ${f.primary_key} is planned ${clock(f.properties.plannedStart)}–${clock(f.properties.plannedEnd)}`,
-        f.primary_key,
-      );
-    } else {
-      raise("breach", "NO_FLIGHT", "Flying with no flight planned for now");
-    }
-    return alerts;
-  }
-
-  // Judge against the flight planned for now. When the record holds more than one, the one
-  // that started last: a newer plan for the same time replaces the earlier ones.
-  const flight = latestStarted(live);
-  const f = flight.properties;
-  const id = flight.primary_key;
-  if (f.status === "PLANNED") raise("breach", "NOT_AUTHORISED", `${id} is planned but not authorised`, id);
-
-  if (isShape(f.plannedArea) && contains(f.plannedArea, point) === false) {
-    raise("warning", "OUTSIDE_PLANNED_AREA", `Outside the planned area of ${id}`, id);
-  }
-
-  const permit = context.permits[id];
-  const ceilings: number[] = [];
-  const planned = num(f.plannedCeilingM);
-  if (planned !== null) ceilings.push(planned);
-  if (permit) {
-    const a = permit.properties;
-    const pid = permit.primary_key;
-    if (a.status !== "GRANTED") raise("breach", "PERMIT_NOT_GRANTED", `Permit ${pid} is ${String(a.status ?? "not granted")}`, id);
-    if (within(a.windowStart, a.windowEnd, at) === false) {
-      raise("breach", "OUTSIDE_PERMIT_WINDOW", `Outside the window of permit ${pid} (${clock(a.windowStart)}–${clock(a.windowEnd)})`, id);
-    }
-    if (isShape(a.area) && contains(a.area, point) === false) raise("breach", "OUTSIDE_PERMIT_AREA", `Outside the area of permit ${pid}`, id);
-    const granted = num(a.ceilingM);
-    if (granted !== null) ceilings.push(granted);
-  }
-  if (context.heightM !== null && ceilings.length) {
-    const ceiling = Math.min(...ceilings);
-    if (context.heightM > ceiling) {
-      raise("breach", "ABOVE_CEILING", `${Math.round(context.heightM)} m above take-off, ceiling ${ceiling} m`, id);
-    }
-  }
-  return alerts;
+/** Open recorded alerts as points where each was first seen, for the map. */
+export function alertFeatures(alerts: OntologyObject[]): AlertFeature[] {
+  return alerts.flatMap((a) => {
+    const where = a.properties.where;
+    if (!isShape(where) || where.type !== "Point") return [];
+    const severity = severityOf(a.properties.severity);
+    return [
+      {
+        type: "Feature" as const,
+        geometry: where,
+        properties: {
+          objectType: ALERT_TYPE,
+          key: a.primary_key,
+          title: String(a.properties.message ?? a.primary_key),
+          color: ALERT_COLORS[severity],
+          status: String(a.properties.code ?? ""),
+          alert: severity,
+        },
+      },
+    ];
+  });
 }
 
 /** Breaches first, then warnings; within each, by title. */
@@ -198,4 +145,44 @@ export function worstByObject(alerts: Alert[]): Map<string, Severity> {
     if (a.severity === "breach" || !worst.has(id)) worst.set(id, a.severity);
   }
   return worst;
+}
+
+// --------------------------------------------------------------------------- replay
+
+/** A recorded alert over time: from when it was first seen to when it ended (null: still open). */
+export type AlertSpan = {
+  id: string;
+  code: string;
+  severity: Severity;
+  message: string;
+  from: number;
+  to: number | null;
+  where: GeoJsonGeometry | null;
+  acknowledged: boolean;
+};
+
+/** The alerts that were open at some moment of [start, end], oldest first. */
+export function alertSpans(alerts: OntologyObject[], start: number, end: number): AlertSpan[] {
+  return alerts
+    .map((a) => {
+      const p = a.properties;
+      const closed = p.status === "CLOSED" ? Date.parse(String(p.lastAt)) : Number.NaN;
+      return {
+        id: a.primary_key,
+        code: String(p.code ?? ""),
+        severity: severityOf(p.severity),
+        message: String(p.message ?? ""),
+        from: Date.parse(String(p.firstAt)),
+        to: Number.isNaN(closed) ? null : closed,
+        where: isShape(p.where) ? p.where : null,
+        acknowledged: p.acknowledged === true,
+      };
+    })
+    .filter((s) => !Number.isNaN(s.from) && s.from <= end && (s.to === null || s.to >= start))
+    .sort((a, b) => a.from - b.from);
+}
+
+/** Whether an alert was open at t. */
+export function openAt(span: AlertSpan, t: number): boolean {
+  return span.from <= t && (span.to === null || t <= span.to);
 }

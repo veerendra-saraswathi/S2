@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import { DRN3 } from "../test/fixtures";
-import { contains, flightAlerts, reportingAlerts, sortAlerts, worstByObject, type FlightContext } from "./alerts";
+import {
+  alertFeatures,
+  alertSpans,
+  contains,
+  mergeAlerts,
+  openAt,
+  recordedAlert,
+  reportingAlerts,
+  sortAlerts,
+  worstByObject,
+} from "./alerts";
 import type { Feature } from "./geo";
 import type { OntologyObject } from "./types";
 
-const NOW = new Date(2026, 11, 5, 15, 0);
-const at = (h: number, m = 0) => new Date(2026, 11, 5, h, m).toISOString();
 // A 0.01° square around (78.35, 17.44).
 const SQUARE = {
   type: "Polygon",
@@ -23,34 +31,33 @@ const SQUARE = {
 const INSIDE: [number, number] = [78.35, 17.44];
 const OUTSIDE: [number, number] = [78.36, 17.44];
 
-function drone(point: [number, number] = INSIDE, extra: Partial<Feature["properties"]> = {}): Feature {
+function drone(extra: Partial<Feature["properties"]> = {}): Feature {
   return {
     type: "Feature",
-    geometry: { type: "Point", coordinates: point },
+    geometry: { type: "Point", coordinates: INSIDE },
     properties: { objectType: "CommercialDrone", key: "DRN-1", title: "Garuda-1", color: "#000", status: "READY", live: true, stale: false, ageS: 1, speedMps: 8, ...extra },
   };
 }
 
-function flight(props: Record<string, unknown> = {}, key = "FLT-1"): OntologyObject {
+function alert(key: string, props: Record<string, unknown> = {}): OntologyObject {
   return {
     ...DRN3,
-    object_type: "Flight",
+    object_type: "FlightAlert",
     primary_key: key,
-    properties: { status: "AUTHORISED", plannedStart: at(14), plannedEnd: at(16), plannedCeilingM: 120, plannedArea: SQUARE, ...props },
+    properties: {
+      alertId: key,
+      droneId: "DRN-1",
+      flightId: "FLT-1",
+      code: "ABOVE_CEILING",
+      severity: "BREACH",
+      status: "OPEN",
+      message: "95 m above take-off, ceiling 90 m",
+      firstAt: "2026-12-05T10:00:00Z",
+      where: { type: "Point", coordinates: INSIDE },
+      ...props,
+    },
   };
 }
-
-function permit(props: Record<string, unknown> = {}): OntologyObject {
-  return {
-    ...DRN3,
-    object_type: "FlightAuthorisation",
-    primary_key: "AUTH-1",
-    properties: { status: "GRANTED", windowStart: at(13), windowEnd: at(17), ceilingM: 100, area: SQUARE, ...props },
-  };
-}
-
-const ctx = (over: Partial<FlightContext> = {}): FlightContext => ({ heightM: 50, flights: [flight()], permits: { "FLT-1": permit() }, ...over });
-const codes = (f: Feature, c: FlightContext) => flightAlerts(f, c, NOW).map((a) => a.code);
 
 describe("point in polygon", () => {
   it("knows inside from outside, and holes", () => {
@@ -63,84 +70,70 @@ describe("point in polygon", () => {
   });
 });
 
-describe("flight alerts", () => {
-  it("raises nothing for a drone flying its authorised flight inside its plan and permit", () => {
-    expect(codes(drone(), ctx())).toEqual([]);
+describe("recorded alerts", () => {
+  it("lists a FlightAlert against its drone, by the drone's title", () => {
+    const a = recordedAlert(alert("ALT-1", { acknowledged: true }), new Map([["DRN-1", "Garuda-1"]]));
+    expect(a).toMatchObject({
+      objectType: "CommercialDrone",
+      key: "DRN-1",
+      title: "Garuda-1",
+      severity: "breach",
+      code: "ABOVE_CEILING",
+      flight: "FLT-1",
+      id: "ALT-1",
+      since: "2026-12-05T10:00:00Z",
+      acknowledged: true,
+    });
+    const noFlight = recordedAlert(alert("ALT-2", { code: "NO_FLIGHT", flightId: null, severity: "WARNING" }));
+    expect([noFlight.title, noFlight.flight, noFlight.severity]).toEqual(["DRN-1", undefined, "warning"]);
   });
 
-  it("raises nothing for a drone on the ground", () => {
-    expect(codes(drone(), ctx({ heightM: 0.5, flights: [] }))).toEqual([]);
-    // No height reading: speed decides.
-    expect(codes(drone(INSIDE, { speedMps: 0 }), ctx({ heightM: null, flights: [] }))).toEqual([]);
-    expect(codes(drone(INSIDE, { speedMps: 5 }), ctx({ heightM: null, flights: [] }))).toEqual(["NO_FLIGHT"]);
+  it("draws each open alert where it began, ringed in its colour", () => {
+    const [f] = alertFeatures([alert("ALT-1"), alert("ALT-2", { where: null })]);
+    expect(f.geometry).toEqual({ type: "Point", coordinates: INSIDE });
+    expect(f.properties).toMatchObject({ objectType: "FlightAlert", key: "ALT-1", alert: "breach", status: "ABOVE_CEILING" });
+    expect(alertFeatures([alert("ALT-3", { where: SQUARE })])).toEqual([]);
   });
 
-  it("flags flying with no flight, and flying outside today's planned time", () => {
-    expect(codes(drone(), ctx({ flights: [] }))).toEqual(["NO_FLIGHT"]);
-    const [late] = flightAlerts(drone(), ctx({ flights: [flight({ plannedStart: at(9), plannedEnd: at(10) })] }), NOW);
-    expect(late.code).toBe("OUTSIDE_TIME");
-    expect(late.severity).toBe("breach");
-    expect(late.flight).toBe("FLT-1");
-    // A refused flight does not count as a plan.
-    expect(codes(drone(), ctx({ flights: [flight({ status: "REFUSED" })] }))).toEqual(["NO_FLIGHT"]);
-  });
-
-  it("judges against the flight that started last when several cover now", () => {
-    // An earlier, lower flight still covers now; the newer one, with a higher ceiling, is flown.
-    const older = flight({ plannedStart: at(13), plannedCeilingM: 40 }, "FLT-OLD");
-    const newer = flight({ plannedStart: at(14, 30) }, "FLT-NEW");
-    const permits = { "FLT-OLD": permit(), "FLT-NEW": permit() };
-    expect(codes(drone(), ctx({ flights: [older, newer], permits }))).toEqual([]);
-    expect(codes(drone(), ctx({ flights: [newer, older], permits }))).toEqual([]);
-    // A newer flight that has not started yet does not replace the one flying now.
-    const later = flight({ plannedStart: at(15, 30) }, "FLT-LATER");
-    const [alert] = flightAlerts(drone(), ctx({ flights: [older, later], permits }), NOW);
-    expect([alert.code, alert.flight]).toEqual(["ABOVE_CEILING", "FLT-OLD"]);
-  });
-
-  it("flags a flight that is only planned", () => {
-    expect(codes(drone(), ctx({ flights: [flight({ status: "PLANNED" })] }))).toEqual(["NOT_AUTHORISED"]);
-  });
-
-  it("warns outside the planned area but inside the permit", () => {
-    const small = { type: "Polygon", coordinates: [[[78.349, 17.439], [78.3495, 17.439], [78.3495, 17.4395], [78.349, 17.4395], [78.349, 17.439]]] };
-    const alerts = flightAlerts(drone(), ctx({ flights: [flight({ plannedArea: small })] }), NOW);
-    expect(alerts.map((a) => [a.code, a.severity])).toEqual([["OUTSIDE_PLANNED_AREA", "warning"]]);
-  });
-
-  it("flags leaving the permit's area, window or grant", () => {
-    expect(codes(drone(OUTSIDE), ctx())).toEqual(["OUTSIDE_PLANNED_AREA", "OUTSIDE_PERMIT_AREA"]);
-    expect(codes(drone(), ctx({ permits: { "FLT-1": permit({ windowEnd: at(14, 30) }) } }))).toEqual(["OUTSIDE_PERMIT_WINDOW"]);
-    expect(codes(drone(), ctx({ permits: { "FLT-1": permit({ status: "REVOKED" }) } }))).toEqual(["PERMIT_NOT_GRANTED"]);
-  });
-
-  it("flags height above the lower of the planned and permitted ceilings", () => {
-    expect(codes(drone(), ctx({ heightM: 99 }))).toEqual([]);
-    const [high] = flightAlerts(drone(), ctx({ heightM: 110 }), NOW);
-    expect(high.code).toBe("ABOVE_CEILING");
-    expect(high.message).toBe("110 m above take-off, ceiling 100 m");
-    // Without a permit, the plan's ceiling applies.
-    expect(codes(drone(), ctx({ heightM: 110, permits: {} }))).toEqual([]);
-    expect(codes(drone(), ctx({ heightM: 130, permits: {} }))).toEqual(["ABOVE_CEILING"]);
-  });
-
-  it("judges only live, fresh fixes", () => {
-    expect(codes(drone(INSIDE, { stale: true }), ctx({ flights: [] }))).toEqual([]);
-    expect(codes(drone(INSIDE, { live: undefined }), ctx({ flights: [] }))).toEqual([]);
+  it("keeps the browser's own not-reporting only where nothing recorded says it", () => {
+    const own = reportingAlerts(drone({ stale: true, ageS: 30 }));
+    const recorded = recordedAlert(alert("ALT-1", { code: "NOT_REPORTING", severity: "WARNING" }));
+    expect(mergeAlerts([recorded], own)).toEqual([recorded]);
+    expect(mergeAlerts([], own)).toEqual(own);
   });
 });
 
 describe("reporting and ordering", () => {
   it("warns when a live object stops reporting", () => {
-    expect(reportingAlerts(drone(INSIDE, { stale: true, ageS: 42.4 }))).toMatchObject([{ code: "NOT_REPORTING", severity: "warning", message: "No position for 42 s" }]);
+    expect(reportingAlerts(drone({ stale: true, ageS: 42.4 }))).toMatchObject([{ code: "NOT_REPORTING", severity: "warning", message: "No position for 42 s" }]);
     expect(reportingAlerts(drone())).toEqual([]);
+    expect(reportingAlerts(drone({ live: undefined, stale: true }))).toEqual([]);
   });
 
   it("puts breaches first and keeps the worst per object", () => {
-    const warn = reportingAlerts(drone(INSIDE, { stale: true, title: "A" }))[0];
-    const breach = flightAlerts(drone(INSIDE, { title: "Z", key: "DRN-2" }), ctx({ flights: [] }), NOW)[0];
-    expect(sortAlerts([warn, breach]).map((a) => a.code)).toEqual(["NO_FLIGHT", "NOT_REPORTING"]);
-    const worst = worstByObject([warn, { ...breach, key: "DRN-1" }, warn]);
+    const warn = reportingAlerts(drone({ stale: true, title: "A" }))[0];
+    const breach = recordedAlert(alert("ALT-1"), new Map([["DRN-1", "Z"]]));
+    expect(sortAlerts([warn, breach]).map((a) => a.code)).toEqual(["ABOVE_CEILING", "NOT_REPORTING"]);
+    const worst = worstByObject([warn, breach, warn]);
     expect(worst.get("CommercialDrone/DRN-1")).toBe("breach");
+  });
+});
+
+describe("alerts in a replay", () => {
+  const t = (hh: number, mm = 0) => Date.parse(`2026-12-05T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00Z`);
+  const closed = alert("ALT-C", { status: "CLOSED", firstAt: "2026-12-05T10:00:00Z", lastAt: "2026-12-05T10:05:00Z" });
+  const open = alert("ALT-O", { firstAt: "2026-12-05T10:20:00Z", severity: "WARNING" });
+
+  it("takes the alerts open at some moment of the window, oldest first", () => {
+    expect(alertSpans([open, closed], t(9, 50), t(10, 30)).map((s) => s.id)).toEqual(["ALT-C", "ALT-O"]);
+    expect(alertSpans([open, closed], t(10, 10), t(10, 15))).toEqual([]);
+    expect(alertSpans([open, closed], t(11), t(12)).map((s) => s.id)).toEqual(["ALT-O"]); // still open
+  });
+
+  it("knows when each was open", () => {
+    const [c, o] = alertSpans([closed, open], t(9), t(12));
+    expect([openAt(c, t(10, 2)), openAt(c, t(10, 6)), openAt(c, t(9, 59))]).toEqual([true, false, false]);
+    expect([openAt(o, t(10, 19)), openAt(o, t(11, 59))]).toEqual([false, true]);
+    expect(o.severity).toBe("warning");
   });
 });

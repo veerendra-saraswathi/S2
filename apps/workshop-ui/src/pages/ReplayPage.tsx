@@ -1,11 +1,13 @@
 // Replay one object's recorded positions over a window, optionally against a flight's
-// planned area and permit. It reads stored telemetry only.
+// planned area and permit, with the flight alerts recorded for it in that window. It reads
+// stored records only.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { addMarkerImages, baseStyle, HYDERABAD, maplibregl } from "../components/mapBase";
-import { Button, Empty, ErrorBox, Loading } from "../components/ui";
+import { Badge, Button, Empty, ErrorBox, Loading } from "../components/ui";
+import { ALERT_COLORS, ALERT_SUBJECT_TYPE, alertSpans, openAt } from "../lib/alerts";
 import { useAuth } from "../lib/auth";
 import { AREA_COLORS } from "../lib/compliance";
 import { baseAltitude, clockOf, durationOf, sampleAt, SPEEDS, toSamples, trailUntil } from "../lib/replay";
@@ -41,6 +43,12 @@ export function ReplayPage() {
       permitKey: permits[0]?.primary_key,
     };
   });
+
+  // The alerts S1.a's flight monitor recorded for this drone (FlightAlert, link flightAlerts).
+  const recorded = useResource(type === ALERT_SUBJECT_TYPE ? `replay-alerts:${type}/${key}` : null, () =>
+    api.linked(type, key, "flightAlerts").catch(() => []),
+  );
+  const spans = useMemo(() => alertSpans(recorded.data ?? [], start, end), [recorded.data, start, end]);
 
   const samples = useMemo(() => toSamples(positions.data?.points ?? []), [positions.data]);
   const base = useMemo(() => baseAltitude(samples), [samples]);
@@ -89,12 +97,26 @@ export function ReplayPage() {
       instance.addControl(new maplibregl.NavigationControl(), "top-right");
       instance.on("load", () => {
         const empty = collection([]) as SourceData;
-        for (const id of ["permit", "planned", "track", "trail", "here"]) instance.addSource(id, { type: "geojson", data: empty });
+        for (const id of ["permit", "planned", "track", "trail", "alerts", "here"]) instance.addSource(id, { type: "geojson", data: empty });
         instance.addLayer({ id: "permit", type: "line", source: "permit", paint: { "line-color": AREA_COLORS.permit, "line-width": 2, "line-dasharray": [3, 2] } });
         instance.addLayer({ id: "planned-fill", type: "fill", source: "planned", paint: { "fill-color": AREA_COLORS.planned, "fill-opacity": 0.12 } });
         instance.addLayer({ id: "planned", type: "line", source: "planned", paint: { "line-color": AREA_COLORS.planned, "line-width": 2 } });
         instance.addLayer({ id: "track", type: "line", source: "track", paint: { "line-color": "#78716c", "line-width": 2, "line-opacity": 0.4 } });
         instance.addLayer({ id: "trail", type: "line", source: "trail", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": AREA_COLORS.track, "line-width": 3 } });
+        // Where each alert began: solid while it is open at the replay's moment, faint otherwise.
+        instance.addLayer({
+          id: "alerts",
+          type: "circle",
+          source: "alerts",
+          paint: {
+            "circle-radius": 7,
+            "circle-color": ["match", ["get", "severity"], "breach", ALERT_COLORS.breach, ALERT_COLORS.warning],
+            "circle-opacity": ["case", ["get", "open"], 0.9, 0.2],
+            "circle-stroke-width": 2,
+            "circle-stroke-color": "#ffffff",
+            "circle-stroke-opacity": ["case", ["get", "open"], 1, 0.3],
+          },
+        });
         if (addMarkerImages(instance)) {
           instance.addLayer({
             id: "here",
@@ -152,10 +174,16 @@ export function ReplayPage() {
     (instance.getSource("trail") as maplibregl.GeoJSONSource | undefined)?.setData(
       collection([trail.length > 1 ? { type: "LineString", coordinates: trail } : null]) as SourceData,
     );
+    (instance.getSource("alerts") as maplibregl.GeoJSONSource | undefined)?.setData({
+      type: "FeatureCollection",
+      features: spans
+        .filter((s) => s.where)
+        .map((s) => ({ type: "Feature", geometry: s.where!, properties: { severity: s.severity, open: openAt(s, t) } })),
+    } as SourceData);
     (instance.getSource("here") as maplibregl.GeoJSONSource | undefined)?.setData(
       collection([here ? { type: "Point", coordinates: [here.lon, here.lat] } : null], here?.headingDeg != null ? { heading: here.headingDeg } : {}) as SourceData,
     );
-  }, [ready, samples, t, here]);
+  }, [ready, samples, t, here, spans]);
 
   const setWindow = (ms: number) => {
     const now = Date.now();
@@ -205,7 +233,7 @@ export function ReplayPage() {
           </div>
         )}
       </header>
-      <ErrorBox error={positions.error ?? areas.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
+      <ErrorBox error={positions.error ?? areas.error ?? recorded.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
       {positions.loading && !positions.data && <Loading label="Loading positions…" />}
       {positions.data && samples.length === 0 && <Empty>No positions were recorded for {key} in this window.</Empty>}
       <div ref={container} className="h-[60vh] w-full overflow-hidden rounded-xl border border-stone-200 dark:border-stone-800" role="region" aria-label="Replay map" />
@@ -248,6 +276,38 @@ export function ReplayPage() {
               {` · ${samples.length} positions`}
             </p>
           )}
+        </section>
+      )}
+      {spans.length > 0 && (
+        <section aria-label="Alerts in this window" className="space-y-1">
+          <h2 className="text-sm font-semibold">Alerts in this window</h2>
+          <ul className="divide-y divide-stone-100 text-sm dark:divide-stone-800">
+            {spans.map((s) => {
+              const open = openAt(s, t);
+              return (
+                <li key={s.id} className={`flex flex-wrap items-baseline gap-2 py-1 ${open ? "" : "text-stone-400"}`}>
+                  <Badge tone={s.severity === "breach" ? "red" : "amber"}>{s.severity === "breach" ? "Breach" : "Warning"}</Badge>
+                  <button
+                    type="button"
+                    className="tabular-nums hover:underline"
+                    title="Go to when it began"
+                    onClick={() => {
+                      setPlaying(false);
+                      setT(Math.max(first, Math.min(s.from, last)));
+                    }}
+                  >
+                    {clockOf(s.from)}–{s.to === null ? "open" : clockOf(s.to)}
+                  </button>
+                  <span>{s.message}</span>
+                  {open && <span className="text-xs font-medium">open now</span>}
+                  {s.acknowledged && <Badge tone="stone">Acknowledged</Badge>}
+                  <Link to={`/objects/FlightAlert/${encodeURIComponent(s.id)}`} className="text-xs text-stone-500 hover:underline">
+                    alert
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
         </section>
       )}
     </div>

@@ -3,18 +3,26 @@ import { Link, useNavigate } from "react-router";
 
 import { addMarkerImages, baseStyle, HYDERABAD, maplibregl } from "../components/mapBase";
 import { Badge, Empty, ErrorBox, Loading, statusTone } from "../components/ui";
-import { flightAlerts, reportingAlerts, sortAlerts, worstByObject, type FlightContext } from "../lib/alerts";
+import {
+  ALERT_COLORS,
+  ALERT_SUBJECT_TYPE,
+  ALERT_TYPE,
+  alertFeatures,
+  mergeAlerts,
+  recordedAlert,
+  reportingAlerts,
+  sortAlerts,
+  worstByObject,
+} from "../lib/alerts";
 import { useAuth } from "../lib/auth";
 import { bounds, describeFix, STALE_AFTER_S, type Feature } from "../lib/geo";
 import { replayPath } from "../lib/replay";
+import type { OntologyObject } from "../lib/types";
 import { LIVE_REFRESH_MS, useMapData } from "../lib/useMapData";
 import { useResource } from "../lib/useResource";
 
 const CLICKABLE = ["shapes-fill", "shapes-line", "objects", "live"];
 const ALERT_REFRESH_MS = 5_000;
-/** At most this many live objects are checked against their flights per round. */
-const ALERT_CHECK_LIMIT = 25;
-const ALERT_COLORS = { breach: "#dc2626", warning: "#d97706" } as const;
 const HIDDEN_KEY = "workshop.map.hidden";
 
 // Dim what has a time window that misses today (an old flight, a lapsed permit).
@@ -44,61 +52,47 @@ export function MapPage() {
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...next]));
       return next;
     });
+  // Recorded alerts are drawn from the open ones below, not from every FlightAlert on record.
+  const mapFeatures = useMemo(() => features.filter((f) => f.properties.objectType !== ALERT_TYPE), [features]);
   const shown = useMemo(
-    () => features.filter((f) => !hidden.has(f.properties.objectType) && !(todayOnly && f.properties.current === false)),
-    [features, hidden, todayOnly],
+    () => mapFeatures.filter((f) => !hidden.has(f.properties.objectType) && !(todayOnly && f.properties.current === false)),
+    [mapFeatures, hidden, todayOnly],
   );
-  // Alerts: each fresh live object against its flights, their permits and its height.
-  // Only with a flight record to check against (S1.a's flight-compliance pack).
-  const hasFlights = (types.data ?? []).some((t) => t.api_name === "Flight");
-  const fresh = features.filter((f) => f.properties.live && !f.properties.stale).slice(0, ALERT_CHECK_LIMIT);
-  const freshKey = fresh.map((f) => `${f.properties.objectType}/${f.properties.key}`).join(",");
-  const contexts = useResource(
-    hasFlights && fresh.length ? `alerts:${freshKey}` : null,
+  // Alerts: the open ones S1.a's flight monitor recorded (FlightAlert objects, read from the
+  // triage queues over that type), and any live object that has stopped reporting.
+  const hasAlerts = (types.data ?? []).some((t) => t.api_name === ALERT_TYPE);
+  const queues = useResource(hasAlerts ? "alert-queues" : null, async () =>
+    (await api.triageQueues()).filter((q) => q.rule.object_type === ALERT_TYPE).map((q) => q.rule.api_name),
+  );
+  const recorded = useResource(
+    queues.data?.length ? `alerts:${queues.data.join(",")}` : null,
     async () => {
-      const since = new Date(Date.now() - 30_000).toISOString();
-      const entries = await Promise.all(
-        fresh.map(async ({ properties: p }) => {
-          const [flights, height] = await Promise.all([
-            api.linked(p.objectType, p.key, "flights").catch(() => []),
-            api
-              .timeseries(p.objectType, p.key, "relativeAltitude", { start: since, limit: 1 })
-              .then((t) => t.points.at(-1)?.value ?? null)
-              .catch(() => null),
-          ]);
-          const today = new Date().toDateString();
-          const relevant = flights.filter((f) => new Date(String(f.properties.plannedStart)).toDateString() === today);
-          const permits = Object.fromEntries(
-            await Promise.all(
-              relevant.map(async (f) => [f.primary_key, (await api.linked("Flight", f.primary_key, "authorisedBy").catch(() => []))[0]] as const),
-            ),
-          );
-          const context: FlightContext = { heightM: height, flights: relevant, permits };
-          return [`${p.objectType}/${p.key}`, context] as const;
-        }),
-      );
-      return new Map(entries);
+      const answers = await Promise.all((queues.data ?? []).map((name) => api.triageQueue(name)));
+      const byKey = new Map<string, OntologyObject>();
+      for (const queue of answers) for (const item of queue.items ?? []) byKey.set(item.object.primary_key, item.object);
+      return [...byKey.values()];
     },
     ALERT_REFRESH_MS,
   );
+  const titles = useMemo(
+    () => new Map(mapFeatures.filter((f) => f.properties.objectType === ALERT_SUBJECT_TYPE).map((f) => [f.properties.key, f.properties.title])),
+    [mapFeatures],
+  );
   const alerts = useMemo(
-    () =>
-      sortAlerts(
-        features.flatMap((f) => {
-          const context = contexts.data?.get(`${f.properties.objectType}/${f.properties.key}`);
-          return [...reportingAlerts(f), ...(context ? flightAlerts(f, context) : [])];
-        }),
-      ),
-    [features, contexts.data],
+    () => sortAlerts(mergeAlerts((recorded.data ?? []).map((a) => recordedAlert(a, titles)), mapFeatures.flatMap(reportingAlerts))),
+    [recorded.data, titles, mapFeatures],
   );
   const worst = useMemo(() => worstByObject(alerts), [alerts]);
   const drawn = useMemo(
-    () =>
-      shown.map((f) => {
+    () => [
+      ...shown.map((f) => {
         const alert = worst.get(`${f.properties.objectType}/${f.properties.key}`);
         return alert ? { ...f, properties: { ...f.properties, alert } } : f;
       }),
-    [shown, worst],
+      // Each open alert, where it began.
+      ...(hidden.has(ALERT_TYPE) ? [] : alertFeatures(recorded.data ?? [])),
+    ],
+    [shown, worst, hidden, recorded.data],
   );
 
   const liveRows = shown
@@ -233,7 +227,7 @@ export function MapPage() {
     const apply = () => {
       const source = instance.getSource("objects") as maplibregl.GeoJSONSource | undefined;
       source?.setData({ type: "FeatureCollection", features: drawn } as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
-      const box = bounds(features);
+      const box = bounds(mapFeatures);
       if (box && !fitted.current) {
         instance.fitBounds(box, { padding: 60, maxZoom: 14, duration: 0 });
         fitted.current = true;
@@ -241,7 +235,7 @@ export function MapPage() {
     };
     if (instance.isStyleLoaded() && instance.getSource("objects")) apply();
     else instance.once("load", apply);
-  }, [features, drawn, objects.data, live.data]);
+  }, [mapFeatures, drawn, objects.data, live.data]);
 
   return (
     <div className="space-y-3">
@@ -283,35 +277,43 @@ export function MapPage() {
           </Link>
         </div>
       </header>
-      <ErrorBox error={types.error ?? objects.error ?? live.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
+      <ErrorBox error={types.error ?? objects.error ?? live.error ?? recorded.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
       {types.loading && !types.data && <Loading />}
       {types.data && mapped.length === 0 && <Empty>No object type has a position property.</Empty>}
       <div ref={container} className="h-[70vh] w-full overflow-hidden rounded-xl border border-stone-200 dark:border-stone-800" aria-label="Map of objects" role="region" />
       {(objects.data || live.data) && (
         <p className="text-xs text-stone-500">
-          {shown.length} of {features.length} object(s) shown, {liveRows.length} live · positions refreshed every {LIVE_REFRESH_MS / 1000} s
+          {shown.length} of {mapFeatures.length} object(s) shown, {liveRows.length} live · positions refreshed every {LIVE_REFRESH_MS / 1000} s
         </p>
       )}
-      {hasFlights && (
+      {hasAlerts && (
         <section aria-label="Alerts" className="space-y-1">
           <h2 className="text-sm font-semibold">
             Alerts {alerts.length > 0 && <span className="font-normal text-stone-500">({alerts.length})</span>}
           </h2>
           {alerts.length === 0 ? (
             <p className="text-xs text-stone-500">
-              None. Each live drone is checked every {ALERT_REFRESH_MS / 1000} s: still reporting, flying only within a flight planned for
-              now, that flight authorised, inside its planned area and its permit's area and window, and below the lower ceiling.
-              Height is the autopilot&apos;s height above take-off.
+              None open. S1.a&apos;s flight monitor checks each live drone every few seconds: still reporting, flying only within a flight
+              planned for now, that flight authorised, inside its planned area and its permit&apos;s area and window, and below the lower
+              ceiling, by the autopilot&apos;s height above take-off. What it finds is recorded as a flight alert, listed here until it
+              ends; acknowledge one in Triage.
             </p>
           ) : (
             <ul className="divide-y divide-stone-100 text-sm dark:divide-stone-800">
               {alerts.map((a) => (
-                <li key={`${a.objectType}/${a.key}/${a.code}`} className="flex flex-wrap items-baseline gap-2 py-1">
+                <li key={a.id ?? `${a.objectType}/${a.key}/${a.code}`} className="flex flex-wrap items-baseline gap-2 py-1">
                   <Badge tone={a.severity === "breach" ? "red" : "amber"}>{a.severity === "breach" ? "Breach" : "Warning"}</Badge>
                   <Link to={`/objects/${a.objectType}/${encodeURIComponent(a.key)}`} className="font-medium hover:underline">
                     {a.title}
                   </Link>
                   <span>{a.message}</span>
+                  {a.since && <span className="text-xs text-stone-500 tabular-nums">since {new Date(a.since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}
+                  {a.acknowledged && <Badge tone="stone">Acknowledged</Badge>}
+                  {a.id && (
+                    <Link to={`/objects/${ALERT_TYPE}/${encodeURIComponent(a.id)}`} className="text-xs text-stone-500 hover:underline">
+                      alert
+                    </Link>
+                  )}
                   {a.flight && (
                     <Link to={`/flights/${encodeURIComponent(a.flight)}`} className="text-xs text-stone-500 hover:underline">
                       open {a.flight}

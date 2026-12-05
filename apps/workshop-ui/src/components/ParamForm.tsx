@@ -41,6 +41,11 @@ export function coerce(schema: JsonSchema, raw: Record<string, string | boolean>
   return { values, errors };
 }
 
+/** How a fixed value reads in its disabled field. */
+function shown(value: unknown): string {
+  return typeof value === "object" && value !== null ? "set from the map" : String(value);
+}
+
 function label(name: string): string {
   return name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
 }
@@ -61,15 +66,18 @@ export function ParamForm({
   const fields = Object.entries(schema.properties ?? {});
   const required = new Set(schema.required ?? []);
   const [raw, setRaw] = useState<Record<string, string | boolean>>(() =>
-    Object.fromEntries(fields.map(([name, f]) => [name, fixed[name] !== undefined ? String(fixed[name]) : f.type === "boolean" ? false : ""])),
+    Object.fromEntries(fields.map(([name, f]) => [name, fixed[name] !== undefined ? shown(fixed[name]) : f.type === "boolean" ? false : ""])),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   function submit(event: FormEvent) {
     event.preventDefault();
     const result = coerce(schema, { ...raw, ...Object.fromEntries(Object.entries(fixed).map(([k, v]) => [k, String(v)])) });
+    // A fixed object (an area drawn on a map) is sent as it is, not as text.
+    const objects = Object.fromEntries(Object.entries(fixed).filter(([, v]) => typeof v === "object" && v !== null));
+    for (const name of Object.keys(objects)) delete result.errors[name];
     setErrors(result.errors);
-    if (Object.keys(result.errors).length === 0) onSubmit(result.values);
+    if (Object.keys(result.errors).length === 0) onSubmit({ ...result.values, ...objects });
   }
 
   return (

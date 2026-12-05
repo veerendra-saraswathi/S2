@@ -5,6 +5,7 @@ import type {
   ActionType,
   AuditEntry,
   LatestPositions,
+  Positions,
   LinkType,
   Me,
   ObjectType,
@@ -96,6 +97,9 @@ export class Api {
   object = (type: string, key: string) => this.get<OntologyObject>(`/v1/objects/${enc(type)}/${enc(key)}`);
   linked = (type: string, key: string, link: string) =>
     this.get<OntologyObject[]>(`/v1/objects/${enc(type)}/${enc(key)}/links/${enc(link)}`);
+  /** An object's positions in [start, end), oldest first (the newest `limit` of them). */
+  positions = (type: string, key: string, opts: { start?: string; end?: string; limit?: number } = {}) =>
+    this.get<Positions>(`/v1/objects/${enc(type)}/${enc(key)}/positions${query({ start: opts.start, end: opts.end, limit: opts.limit })}`);
   /** Each object's newest position in the last `withinS` seconds (server default 600). */
   latestPositions = (type: string, withinS?: number) =>
     this.get<LatestPositions>(`/v1/positions/${enc(type)}/latest${query({ within_s: withinS })}`);

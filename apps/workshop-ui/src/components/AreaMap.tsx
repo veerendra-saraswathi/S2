@@ -1,20 +1,13 @@
 // One flight's geometry on a map: the permit's area, the planned area and the track flown.
 // Loaded lazily (FlightPage), like the main map, so MapLibre stays out of the first bundle.
 
-import "maplibre-gl/dist/maplibre-gl.css";
-
-import * as maplibregl from "maplibre-gl";
-import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { useEffect, useRef, useState } from "react";
 
 import { AREA_COLORS, type AreaLayer } from "../lib/compliance";
 import { bounds, type Feature } from "../lib/geo";
+import { baseStyle, maplibregl } from "./mapBase";
 import { ErrorBox } from "./ui";
 
-const TILES = import.meta.env.VITE_MAP_TILES ?? "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-const ATTRIBUTION = import.meta.env.VITE_MAP_ATTRIBUTION ?? "© OpenStreetMap contributors";
-
-maplibregl.setWorkerUrl(workerUrl);
 
 function collection(layers: AreaLayer[], kind: AreaLayer["kind"]) {
   return {
@@ -35,11 +28,7 @@ export default function AreaMap({ layers }: { layers: AreaLayer[] }) {
         container: container.current,
         center: [78.35, 17.44],
         zoom: 15,
-        style: {
-          version: 8,
-          sources: { base: { type: "raster", tiles: [TILES], tileSize: 256, attribution: ATTRIBUTION } },
-          layers: [{ id: "base", type: "raster", source: "base" }],
-        },
+        style: baseStyle(),
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

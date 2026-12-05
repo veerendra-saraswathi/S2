@@ -5,6 +5,7 @@ import { Badge, Card, Empty, ErrorBox, Loading, stamp, who } from "../components
 import { useAuth } from "../lib/auth";
 import { AREA_COLORS, type AreaLayer, planVersusFlown } from "../lib/compliance";
 import type { GeoJsonGeometry, OntologyObject } from "../lib/types";
+import { replayPath } from "../lib/replay";
 import { useResource } from "../lib/useResource";
 import { flightTone } from "./AircraftPage";
 
@@ -47,6 +48,15 @@ export function FlightPage() {
     ...(p.plannedArea ? [{ kind: "planned" as const, label: "Planned area", geometry: p.plannedArea as GeoJsonGeometry }] : []),
     ...tracks.data!.filter((t) => t.properties.path).map((t) => ({ kind: "track" as const, label: `Track ${t.primary_key}`, geometry: t.properties.path as GeoJsonGeometry })),
   ];
+  // Replay what the drone did: from a minute before take-off to a minute after landing, or
+  // over the planned window if it has not flown.
+  const drone = aircraft.data![0];
+  const flewFrom = Date.parse(String(p.takeoffAt ?? p.plannedStart));
+  const flewTo = Date.parse(String(p.landedAt ?? p.plannedEnd));
+  const replay =
+    drone && !Number.isNaN(flewFrom) && !Number.isNaN(flewTo)
+      ? replayPath(drone.object_type, drone.primary_key, flewFrom - 60_000, flewTo + 60_000, key)
+      : null;
   const decisions = executions.data!.filter((e) => GATE_ACTIONS.has(e.action));
 
   return (
@@ -104,7 +114,16 @@ export function FlightPage() {
             </table>
           </Card>
 
-          <Card title="Areas and track">
+          <Card
+            title="Areas and track"
+            actions={
+              replay && (
+                <Link to={replay} className="text-sm hover:underline">
+                  Replay
+                </Link>
+              )
+            }
+          >
             {layers.length === 0 ? (
               <Empty>No area or track on record.</Empty>
             ) : (

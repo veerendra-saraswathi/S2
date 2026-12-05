@@ -1,57 +1,15 @@
-import "maplibre-gl/dist/maplibre-gl.css";
-
-import * as maplibregl from "maplibre-gl";
-// MapLibre runs its tile work in a module worker that it locates relative to its own file,
-// which Vite's bundling moves. Let Vite build the worker and tell MapLibre where it is.
-import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
+import { addMarkerImages, baseStyle, HYDERABAD, maplibregl } from "../components/mapBase";
 import { Badge, Empty, ErrorBox, Loading, statusTone } from "../components/ui";
 import { flightAlerts, reportingAlerts, sortAlerts, worstByObject, type FlightContext } from "../lib/alerts";
 import { useAuth } from "../lib/auth";
-import { bounds, describeFix, STALE_AFTER_S, toFeatures, withLive, type Feature } from "../lib/geo";
-import { geoProperty } from "../lib/ontology";
+import { bounds, describeFix, STALE_AFTER_S, type Feature } from "../lib/geo";
+import { replayPath } from "../lib/replay";
+import { LIVE_REFRESH_MS, useMapData } from "../lib/useMapData";
 import { useResource } from "../lib/useResource";
 
-// Raster tiles: OpenStreetMap by default (fine for development; see its tile usage policy),
-// or any XYZ source through VITE_MAP_TILES.
-const TILES = import.meta.env.VITE_MAP_TILES ?? "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-const ATTRIBUTION = import.meta.env.VITE_MAP_ATTRIBUTION ?? "© OpenStreetMap contributors";
-const HYDERABAD: [number, number] = [78.38, 17.44];
-
-maplibregl.setWorkerUrl(workerUrl);
-
-// The live layer's markers, drawn once as signed-distance images so the type's colour can tint them.
-const ICON_PX = 32;
-function icon(draw: (g: CanvasRenderingContext2D) => void): ImageData | null {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = ICON_PX;
-  const g = canvas.getContext("2d");
-  if (!g) return null;
-  g.fillStyle = "#000";
-  draw(g);
-  return g.getImageData(0, 0, ICON_PX, ICON_PX);
-}
-const ARROW = () =>
-  icon((g) => {
-    // Points up (north); MapLibre turns it by the heading.
-    g.beginPath();
-    g.moveTo(16, 2);
-    g.lineTo(28, 29);
-    g.lineTo(16, 22);
-    g.lineTo(4, 29);
-    g.closePath();
-    g.fill();
-  });
-const DOT = () =>
-  icon((g) => {
-    g.beginPath();
-    g.arc(16, 16, 9, 0, 2 * Math.PI);
-    g.fill();
-  });
-
-const LIVE_REFRESH_MS = 2_000;
 const CLICKABLE = ["shapes-fill", "shapes-line", "objects", "live"];
 const ALERT_REFRESH_MS = 5_000;
 /** At most this many live objects are checked against their flights per round. */
@@ -75,39 +33,7 @@ function loadHidden(): Set<string> {
 export function MapPage() {
   const { api } = useAuth();
   const navigate = useNavigate();
-  const types = useResource("object-types", () => api.objectTypes());
-  const mapped = (types.data ?? []).filter((t) => t.status !== "deprecated" && geoProperty(t));
-  const objects = useResource(
-    mapped.length ? `map:${mapped.map((t) => t.api_name).join(",")}` : null,
-    async () => {
-      const lists = await Promise.allSettled(mapped.map((t) => api.objects(t.api_name, { limit: 1000 })));
-      // A type the caller is not cleared for answers 404: it is simply not on the map.
-      return mapped.flatMap((t, i) => {
-        const list = lists[i];
-        return list.status === "fulfilled" ? toFeatures(t, list.value) : [];
-      });
-    },
-    10_000,
-  );
-  // The live layer: every type's newest fixes, polled. A type without a telemetry store or
-  // without readable positions answers an error; it is simply not live.
-  const live = useResource(
-    mapped.length ? `live:${mapped.map((t) => t.api_name).join(",")}` : null,
-    async () => {
-      // Only point positions are tracked live; shapes (areas, tracks) are records, not fixes.
-      const tracked = mapped.filter((t) => t.properties.some((p) => p.data_type === "geopoint" && p.status !== "deprecated"));
-      const answers = await Promise.allSettled(tracked.map((t) => api.latestPositions(t.api_name)));
-      return tracked.flatMap((t, i) => {
-        const answer = answers[i];
-        return answer.status === "fulfilled" ? [{ type: t, latest: answer.value }] : [];
-      });
-    },
-    LIVE_REFRESH_MS,
-  );
-  const features = useMemo(
-    () => (live.data ?? []).reduce((all, { type, latest }) => withLive(all, type, latest), objects.data ?? []),
-    [objects.data, live.data],
-  );
+  const { types, mapped, objects, live, features } = useMapData(api);
   // What the reader chose to see: types switched off in the legend, and "today only".
   const [hidden, setHidden] = useState<Set<string>>(loadHidden);
   const [todayOnly, setTodayOnly] = useState(false);
@@ -191,11 +117,7 @@ export function MapPage() {
         container: container.current,
         center: HYDERABAD,
         zoom: 11,
-        style: {
-          version: 8,
-          sources: { base: { type: "raster", tiles: [TILES], tileSize: 256, attribution: ATTRIBUTION } },
-          layers: [{ id: "base", type: "raster", source: "base" }],
-        },
+        style: baseStyle(),
       });
       instance.addControl(new maplibregl.NavigationControl(), "top-right");
       instance.on("load", () => {
@@ -250,18 +172,14 @@ export function MapPage() {
             "circle-stroke-color": ["match", ["get", "alert"], "breach", ALERT_COLORS.breach, ALERT_COLORS.warning],
           },
         });
-        const arrow = ARROW();
-        const dot = DOT();
-        if (arrow && dot) {
-          instance.addImage("live-arrow", arrow, { sdf: true });
-          instance.addImage("live-dot", dot, { sdf: true });
+        if (addMarkerImages(instance)) {
           instance.addLayer({
             id: "live",
             type: "symbol",
             source: "objects",
             filter: ["has", "live"],
             layout: {
-              "icon-image": ["case", ["get", "hasHeading"], "live-arrow", "live-dot"],
+              "icon-image": ["case", ["get", "hasHeading"], "arrow", "dot"],
               "icon-size": 0.9,
               "icon-rotate": ["get", "heading"],
               "icon-rotation-alignment": "map",
@@ -357,6 +275,12 @@ export function MapPage() {
             <input type="checkbox" checked={todayOnly} onChange={(e) => setTodayOnly(e.target.checked)} />
             Today only
           </label>
+          <Link to="/map/3d" className="text-sm hover:underline">
+            3D view
+          </Link>
+          <Link to="/plan" className="text-sm hover:underline">
+            Plan a flight
+          </Link>
         </div>
       </header>
       <ErrorBox error={types.error ?? objects.error ?? live.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />
@@ -407,6 +331,9 @@ export function MapPage() {
                 <th className="py-1 pr-3 font-medium">Object</th>
                 <th className="py-1 pr-3 font-medium">Status</th>
                 <th className="py-1 pr-3 font-medium">Latest fix</th>
+                <th className="py-1 pr-3 font-medium">
+                  <span className="sr-only">Replay</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -421,6 +348,11 @@ export function MapPage() {
                   <td className="py-1 pr-3 tabular-nums">
                     {describeFix(p)}
                     {p.stale && " · not reporting"}
+                  </td>
+                  <td className="py-1 pr-3 text-xs">
+                    <Link to={replayPath(p.objectType, p.key, Date.now() - 10 * 60_000, Date.now())} className="text-stone-500 hover:underline">
+                      Replay last 10 min
+                    </Link>
                   </td>
                 </tr>
               ))}

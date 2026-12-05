@@ -159,6 +159,19 @@ dev-closer-client: ## One-time, for a stack created before S1.a's flight closer:
 		echo "done: S1.a closes flights as service-account-s1a-closer"' \
 		< deploy/docker-compose/keycloak-clients/s1a-closer.json
 
+dev-monitor-client: ## One-time, for a stack created before S1.a's flight monitor: add its service account to Keycloak
+	$(COMPOSE) exec -T keycloak bash -c '\
+		set -e; $(KCADM_LOGIN); \
+		if [ -z "$$($$K get clients -r s2 -q clientId=s1a-monitor --fields id --format csv --noquotes)" ]; then \
+			$$K create clients -r s2 -f - >/dev/null; echo "created client s1a-monitor"; \
+		else cat >/dev/null; echo "client s1a-monitor already exists"; fi; \
+		$$K get roles/flight-monitor -r s2 >/dev/null 2>&1 || $$K create roles -r s2 -s name=flight-monitor \
+			-s "description=The S1.a flight monitor; held by its service account only" >/dev/null; \
+		$$K add-roles -r s2 --uusername service-account-s1a-monitor \
+			--rolename viewer --rolename marking:internal --rolename flight-monitor; \
+		echo "done: S1.a records flight alerts as service-account-s1a-monitor"' \
+		< deploy/docker-compose/keycloak-clients/s1a-monitor.json
+
 dev-s1asd-client: ## One-time, for a stack created before S.1asd: add its document drafter's service account to Keycloak
 	$(COMPOSE) exec -T keycloak bash -c '\
 		set -e; $(KCADM_LOGIN); \

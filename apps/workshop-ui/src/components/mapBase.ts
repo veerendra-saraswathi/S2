@@ -12,11 +12,9 @@ maplibregl.setWorkerUrl(workerUrl);
 
 export { maplibregl };
 
-// Raster tiles: OpenStreetMap by default (fine for development; see its tile usage policy),
-// or any XYZ source through VITE_MAP_TILES.
-export const TILES = import.meta.env.VITE_MAP_TILES ?? "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-export const ATTRIBUTION = import.meta.env.VITE_MAP_ATTRIBUTION ?? "© OpenStreetMap contributors";
-export const HYDERABAD: [number, number] = [78.38, 17.44];
+import { ATTRIBUTION, HYDERABAD, TILES } from "../lib/tiles";
+
+export { HYDERABAD };
 
 export function baseStyle(): maplibregl.StyleSpecification {
   return {

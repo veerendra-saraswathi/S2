@@ -18,6 +18,8 @@ import { TypePage } from "./pages/TypePage";
 
 // MapLibre is most of the bundle: load it only when the map is opened.
 const MapPage = lazy(() => import("./pages/MapPage").then((m) => ({ default: m.MapPage })));
+// Cesium is larger still: the 3D view is its own chunk too.
+const Map3DPage = lazy(() => import("./pages/Map3DPage").then((m) => ({ default: m.Map3DPage })));
 const ReplayPage = lazy(() => import("./pages/ReplayPage").then((m) => ({ default: m.ReplayPage })));
 
 type Readiness = { status: "ready" | "not_ready"; checks: Record<string, boolean> };
@@ -153,6 +155,14 @@ export const routes = [
         element: (
           <Suspense fallback={<Loading label="Loading the map…" />}>
             <MapPage />
+          </Suspense>
+        ),
+      },
+      {
+        path: "map/3d",
+        element: (
+          <Suspense fallback={<Loading label="Loading the 3D view…" />}>
+            <Map3DPage />
           </Suspense>
         ),
       },

@@ -5,12 +5,11 @@ import { addMarkerImages, baseStyle, HYDERABAD, maplibregl } from "../components
 import { Badge, Empty, ErrorBox, Loading, statusTone } from "../components/ui";
 import { flightAlerts, reportingAlerts, sortAlerts, worstByObject, type FlightContext } from "../lib/alerts";
 import { useAuth } from "../lib/auth";
-import { bounds, describeFix, STALE_AFTER_S, toFeatures, withLive, type Feature } from "../lib/geo";
-import { geoProperty } from "../lib/ontology";
+import { bounds, describeFix, STALE_AFTER_S, type Feature } from "../lib/geo";
 import { replayPath } from "../lib/replay";
+import { LIVE_REFRESH_MS, useMapData } from "../lib/useMapData";
 import { useResource } from "../lib/useResource";
 
-const LIVE_REFRESH_MS = 2_000;
 const CLICKABLE = ["shapes-fill", "shapes-line", "objects", "live"];
 const ALERT_REFRESH_MS = 5_000;
 /** At most this many live objects are checked against their flights per round. */
@@ -34,39 +33,7 @@ function loadHidden(): Set<string> {
 export function MapPage() {
   const { api } = useAuth();
   const navigate = useNavigate();
-  const types = useResource("object-types", () => api.objectTypes());
-  const mapped = (types.data ?? []).filter((t) => t.status !== "deprecated" && geoProperty(t));
-  const objects = useResource(
-    mapped.length ? `map:${mapped.map((t) => t.api_name).join(",")}` : null,
-    async () => {
-      const lists = await Promise.allSettled(mapped.map((t) => api.objects(t.api_name, { limit: 1000 })));
-      // A type the caller is not cleared for answers 404: it is simply not on the map.
-      return mapped.flatMap((t, i) => {
-        const list = lists[i];
-        return list.status === "fulfilled" ? toFeatures(t, list.value) : [];
-      });
-    },
-    10_000,
-  );
-  // The live layer: every type's newest fixes, polled. A type without a telemetry store or
-  // without readable positions answers an error; it is simply not live.
-  const live = useResource(
-    mapped.length ? `live:${mapped.map((t) => t.api_name).join(",")}` : null,
-    async () => {
-      // Only point positions are tracked live; shapes (areas, tracks) are records, not fixes.
-      const tracked = mapped.filter((t) => t.properties.some((p) => p.data_type === "geopoint" && p.status !== "deprecated"));
-      const answers = await Promise.allSettled(tracked.map((t) => api.latestPositions(t.api_name)));
-      return tracked.flatMap((t, i) => {
-        const answer = answers[i];
-        return answer.status === "fulfilled" ? [{ type: t, latest: answer.value }] : [];
-      });
-    },
-    LIVE_REFRESH_MS,
-  );
-  const features = useMemo(
-    () => (live.data ?? []).reduce((all, { type, latest }) => withLive(all, type, latest), objects.data ?? []),
-    [objects.data, live.data],
-  );
+  const { types, mapped, objects, live, features } = useMapData(api);
   // What the reader chose to see: types switched off in the legend, and "today only".
   const [hidden, setHidden] = useState<Set<string>>(loadHidden);
   const [todayOnly, setTodayOnly] = useState(false);
@@ -308,6 +275,9 @@ export function MapPage() {
             <input type="checkbox" checked={todayOnly} onChange={(e) => setTodayOnly(e.target.checked)} />
             Today only
           </label>
+          <Link to="/map/3d" className="text-sm hover:underline">
+            3D view
+          </Link>
         </div>
       </header>
       <ErrorBox error={types.error ?? objects.error ?? live.error ?? (mapError ? new Error(`The map could not start: ${mapError}`) : undefined)} />

@@ -28,7 +28,10 @@ Both proxy `/api` to the ontology engine (`S2_API_URL`, default `http://localhos
 | A type | `/types/:type` | its objects, paged |
 | An object | `/objects/:type/:key` | properties (and the dataset column each came from), live series, links, the actions for its type, its history (auditors) |
 | Triage | `/triage` | work queues from the packs' triage rules, by severity; why each object is there; the rule's actions inline. Urgent items are counted in the navigation |
-| Map | `/map` | every object with a position, coloured by type; grounded drones ringed red; click to open |
+| Map | `/map` | every object with a position, coloured by type; live drones as arrows by heading, faded after 15 s silent; permits, planned areas and tracks as layers, today's bold; the open flight alerts S1.a's monitor recorded (`FlightAlert`), each drone ringed by its worst and each alert's start marked; click to open. Display only: nothing is sent to any vehicle |
+| 3D view | `/map/3d` | the same in CesiumJS: drones at their height above take-off with 5-minute trails, permits and flights as volumes up to their ceiling. No Ion token, no terrain |
+| Replay | `/replay/:type/:key` | an object's positions over a window (`?start&end`, or a flight's), with the alerts open at each moment lit; linked from a flight's page and the map's live list |
+| Mission planner | `/plan` | draw an area and route, set height, speed and window, choose a permit; checks the route against the plan and permit; exports a QGroundControl `.plan` and KML for the pilot's own ground station, or records a planned flight. Nothing is uploaded to a vehicle |
 | Approvals | `/approvals` | the queue of actions awaiting a second person; approve or reject (not your own) |
 | Audit | `/audit` | entries with provenance and redaction marked, and the chain's verification (auditors, admins) |
 | A build's gate journey | `/builds/:key` | `BUILT` → `SIM_PASSED` → `BENCH_PASSED` → `CLEARED_FOR_FLIGHT`: each step's execution, who took it and why, and the run that earned it with its kind, verdict and note; a step whose run does not support it today flagged; a status moved back behind the gate's record flagged; the commit and artifact digest; every run of the build; refusals with the policy's reasons (auditors, admins). Linked from a `SoftwareBuild`'s page |

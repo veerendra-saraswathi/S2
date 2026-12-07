@@ -1,0 +1,54 @@
+{
+  "clientId": "s1hils",
+  "name": "S.1hils HILS recorder",
+  "description": "Service account for S.1hils (s1hils check --s2). Files HILS test runs, the anomalies its model found and its wear forecasts, nothing else: it holds hils-recorder, not operator.",
+  "enabled": true,
+  "publicClient": false,
+  "clientAuthenticatorType": "client-secret",
+  "secret": "s1hils-dev-secret",
+  "serviceAccountsEnabled": true,
+  "standardFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "fullScopeAllowed": true,
+  "protocolMappers": [
+    {
+      "name": "audience-s2-api",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-audience-mapper",
+      "consentRequired": false,
+      "config": {
+        "included.client.audience": "s2-api",
+        "access.token.claim": "true",
+        "id.token.claim": "false"
+      }
+    },
+    {
+      "name": "tenant-id",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-hardcoded-claim-mapper",
+      "consentRequired": false,
+      "config": {
+        "claim.name": "tenant_id",
+        "claim.value": "00000000-0000-0000-0000-000000000001",
+        "jsonType.label": "String",
+        "access.token.claim": "true",
+        "id.token.claim": "true",
+        "userinfo.token.claim": "true"
+      }
+    },
+    {
+      "name": "actor-type",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-hardcoded-claim-mapper",
+      "consentRequired": false,
+      "config": {
+        "claim.name": "s2_actor_type",
+        "claim.value": "service",
+        "jsonType.label": "String",
+        "access.token.claim": "true",
+        "id.token.claim": "false",
+        "userinfo.token.claim": "false"
+      }
+    }
+  ]
+}

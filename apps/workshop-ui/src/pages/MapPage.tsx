@@ -9,6 +9,8 @@ import {
   ALERT_TYPE,
   alertFeatures,
   mergeAlerts,
+  MONITOR_LEASE_TYPE,
+  monitorStopped,
   recordedAlert,
   reportingAlerts,
   sortAlerts,
@@ -61,16 +63,28 @@ export function MapPage() {
   // Alerts: the open ones S1.a's flight monitor recorded (FlightAlert objects, read from the
   // triage queues over that type), and any live object that has stopped reporting.
   const hasAlerts = (types.data ?? []).some((t) => t.api_name === ALERT_TYPE);
-  const queues = useResource(hasAlerts ? "alert-queues" : null, async () =>
-    (await api.triageQueues()).filter((q) => q.rule.object_type === ALERT_TYPE).map((q) => q.rule.api_name),
-  );
+  const queues = useResource(hasAlerts ? "alert-queues" : null, async () => {
+    const all = await api.triageQueues();
+    const over = (type: string) => all.filter((q) => q.rule.object_type === type).map((q) => q.rule.api_name);
+    return { alerts: over(ALERT_TYPE), lease: over(MONITOR_LEASE_TYPE) };
+  });
   const recorded = useResource(
-    queues.data?.length ? `alerts:${queues.data.join(",")}` : null,
+    queues.data?.alerts.length ? `alerts:${queues.data.alerts.join(",")}` : null,
     async () => {
-      const answers = await Promise.all((queues.data ?? []).map((name) => api.triageQueue(name)));
+      const answers = await Promise.all((queues.data?.alerts ?? []).map((name) => api.triageQueue(name)));
       const byKey = new Map<string, OntologyObject>();
       for (const queue of answers) for (const item of queue.items ?? []) byKey.set(item.object.primary_key, item.object);
       return [...byKey.values()];
+    },
+    ALERT_REFRESH_MS,
+  );
+  // Whether anything is recording alerts at all: a queue over the monitor's lease lists it
+  // once it has lapsed.
+  const stopped = useResource(
+    queues.data?.lease.length ? `lease:${queues.data.lease.join(",")}` : null,
+    async () => {
+      const answers = await Promise.all((queues.data?.lease ?? []).map((name) => api.triageQueue(name)));
+      return monitorStopped(answers.flatMap((queue) => (queue.items ?? []).map((item) => item.object)));
     },
     ALERT_REFRESH_MS,
   );
@@ -291,7 +305,18 @@ export function MapPage() {
           <h2 className="text-sm font-semibold">
             Alerts {alerts.length > 0 && <span className="font-normal text-stone-500">({alerts.length})</span>}
           </h2>
-          {alerts.length === 0 ? (
+          {stopped.data && (
+            <p role="status" className="flex flex-wrap items-baseline gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm dark:border-red-900 dark:bg-red-950">
+              <Badge tone="red">Monitor stopped</Badge>
+              <span>
+                {stopped.data.lastRan
+                  ? `The flight monitor has not run since ${new Date(stopped.data.lastRan).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                  : "The flight monitor is not running"}
+                , so no new alerts are being recorded. Drones not reporting are still shown. Start it with <code>make monitor</code> in S1.a.
+              </span>
+            </p>
+          )}
+          {alerts.length === 0 && stopped.data ? null : alerts.length === 0 ? (
             <p className="text-xs text-stone-500">
               None open. S1.a&apos;s flight monitor checks each live drone every few seconds: still reporting, flying only within a flight
               planned for now, that flight authorised, inside its planned area and its permit&apos;s area and window, and below the lower

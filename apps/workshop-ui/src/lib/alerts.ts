@@ -17,6 +17,17 @@ export type Severity = "breach" | "warning";
 export const ALERT_TYPE = "FlightAlert";
 export const ALERT_SUBJECT_TYPE = "CommercialDrone";
 
+/** The lease the monitor holds while it runs (flight-compliance 0.9.0). A triage queue over
+ * it lists the lease once it has lapsed: then no monitor is running, and none of the checks
+ * above are being made. */
+export const MONITOR_LEASE_TYPE = "MonitorLease";
+
+export type MonitorStopped = {
+  /** The monitor that held the lease last, and when it last renewed it. */
+  holder: string;
+  lastRan?: string;
+};
+
 export type Alert = {
   objectType: string;
   key: string;
@@ -99,6 +110,17 @@ export function recordedAlert(alert: OntologyObject, titles: Map<string, string>
     id: alert.primary_key,
     since: typeof p.firstAt === "string" ? p.firstAt : undefined,
     acknowledged: p.acknowledged === true,
+  };
+}
+
+/** The monitor's lease, if a queue lists it as lapsed: recording stopped. */
+export function monitorStopped(leases: OntologyObject[]): MonitorStopped | null {
+  const lease = leases[0];
+  if (!lease) return null;
+  const p = lease.properties;
+  return {
+    holder: String(p.holder ?? lease.primary_key),
+    lastRan: typeof p.renewedAt === "string" ? p.renewedAt : undefined,
   };
 }
 

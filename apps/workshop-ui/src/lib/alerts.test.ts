@@ -6,6 +6,7 @@ import {
   alertSpans,
   contains,
   mergeAlerts,
+  monitorStopped,
   openAt,
   recordedAlert,
   reportingAlerts,
@@ -135,5 +136,20 @@ describe("alerts in a replay", () => {
     expect([openAt(c, t(10, 2)), openAt(c, t(10, 6)), openAt(c, t(9, 59))]).toEqual([true, false, false]);
     expect([openAt(o, t(10, 19)), openAt(o, t(11, 59))]).toEqual([false, true]);
     expect(o.severity).toBe("warning");
+  });
+});
+
+describe("monitorStopped", () => {
+  const lease = (properties: Record<string, unknown>): OntologyObject =>
+    ({ object_type: "MonitorLease", primary_key: "flight-monitor", properties }) as OntologyObject;
+
+  it("is null while no queue lists the lease", () => {
+    expect(monitorStopped([])).toBeNull();
+  });
+
+  it("names the last holder and when it last ran", () => {
+    expect(
+      monitorStopped([lease({ holder: "host-123-ab12", renewedAt: "2026-12-07T12:25:25Z", expiresAt: "2026-12-07T12:25:25Z" })]),
+    ).toEqual({ holder: "host-123-ab12", lastRan: "2026-12-07T12:25:25Z" });
   });
 });

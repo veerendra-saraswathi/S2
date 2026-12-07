@@ -1,6 +1,6 @@
 # 0017. Flight alerts: judged once, by a monitor outside the engine, and recorded as objects
 
-Status: accepted (December 2026). Operations map, alert service A1–A5.
+Status: accepted (December 2026). Operations map, alert service A1–A5; one monitor at a time, A7.
 
 ## Context
 
@@ -23,6 +23,7 @@ ADR 0014's triage rules can't express these checks. They test one object's prope
 - `policies/s2/compliance/monitor.rego` lets only the `flight-monitor` role run those three actions. Only the monitor's service account, `s1a-monitor`, holds that role. It also checks that each code has its one severity, that an alert is opened only once, and that only an open alert closes.
 - A person can't open or close an alert. An operator acknowledges one (`acknowledgeFlightAlert`) from the triage queues `openFlightBreaches` and `openFlightWarnings`.
 - On start, the monitor takes up the alerts S2 still holds open, so a restart doesn't open them twice or leave them open for ever.
+- **One monitor at a time** (pack 0.9.0, A7). A monitor must hold the tenant's `MonitorLease` to open or close an alert. The three actions name their monitor, and their `policy_context` gives `monitor.rego` the lease, so any other monitor is refused. The holder renews the lease every 20 s for 60 s at a time (`holdMonitorLease`). Another monitor reads the lease and stands by without asking until the lease lapses, or until the holder hands it over on stopping. Then it takes the lease and the open alerts.
 
 **S2 gains one generic read.** `GET /v1/timeseries/{type}/{property}/latest` returns, for every object of a type, its newest reading within `within_s` seconds, in one query. The property's markings decide who may read it. Nothing in S2's engine knows about flights or permits.
 
@@ -37,8 +38,8 @@ ADR 0014's triage rules can't express these checks. They test one object's prope
 - **Alerts are part of the record:** audited, kept, and on the hash chain like any action. "When did DRN-0002 go above its ceiling, and who acknowledged it?" now has an answer, and the bundle for that flight shows it.
 - **An alert is advisory.** Unlike a flight's close, S2 doesn't check an alert against its own telemetry. The close still judges the flight on S2's telemetry. If the monitor saw a breach that the close doesn't find, the closer prints the disagreement for a person to look at.
 - **Latency:** checks every 5 s and two failing checks to open, so an alert is recorded about 10 s after a breach begins. It is never sooner than that, by design.
-- **Exactly one monitor per tenant is assumed, but nothing enforces it.** Two monitors would each open their own alerts for the same condition. A lease, or a unique open alert per drone, code and flight, is still to do.
-- **If the monitor is down, no alerts are recorded.** The map's own not-reporting check still shows silent drones, but nothing watches the monitor itself yet.
+- **One monitor per tenant, enforced by S2's policy.** A second monitor is a standby, and takes over within a minute of the first one stopping. The lease's times are the monitors' clocks, so its decisions re-run from their kept inputs. Hosts whose clocks disagree by more than about 40 s could overlap. Renewals add about 4,300 audit entries a day.
+- **If no monitor runs, no alerts are recorded.** The map's own not-reporting check still shows silent drones. The lease's `renewedAt` shows when a monitor last ran, but nothing raises that yet.
 - **Cost:** each check is one fleet-wide latest read per series, plus each live drone's flights and permits. That's fine for tens of drones. For thousands, the rules belong on the telemetry stream (ADR 0014's note), writing the same `FlightAlert` objects, so the map, the closer and the bundle would not change.
 - **Clocks:** alerts carry the monitor's clock, and flights the telemetry's. On one host they agree. Elsewhere, the closer allows two checks (10 s) either side when it matches alerts to a flight.
 
@@ -46,4 +47,5 @@ ADR 0014's triage rules can't express these checks. They test one object's prope
 
 - **Keep the rules in the browser.** No record, no history, nothing for the closer or the bundle. This is what we had.
 - **ADR 0014 triage rules.** They can't test a point against a permit's area or follow a flight to its permit, and they keep no history.
+- **A unique open alert per drone, code and flight**, instead of a lease. The policy would have to see every alert on the drone, but `policy_context` follows at most 100 of a drone's links, so the check would stop seeing duplicates as a drone's history grows. It would also leave two monitors doing the same work.
 - **Rules inside S2's engine.** That would make S2 depend on one pack's meaning. The monitor runs as a client, under its own identity and policy, the same way the flight closer does.
